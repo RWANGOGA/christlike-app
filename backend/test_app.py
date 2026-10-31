@@ -405,3 +405,164 @@ def test_chat_socket_exception_does_not_leave_ghost_online_entry():
     # Client disconnected -> the handler's finally block must clean up.
     assert uid not in active_connections
     assert client.get("/api/chat/online", headers={"Authorization": f"Bearer {token}"}).json()["online"] == []
+
+
+# ==================== HIGHLIGHTS / PRAYERS / TESTIMONIES / MUSIC / MEDIA ====================
+def _make_admin(email: str, username: str):
+    db = TestingSessionLocal()
+    db.add(User(email=email, username=username, hashed_password=get_password_hash("password123"), is_admin=True))
+    db.commit()
+    db.close()
+    token_resp = client.post("/auth/login", data={
+        "username": email,
+        "password": "password123"
+    }, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    return token_resp.json()["access_token"]
+
+def _hdr(token: str):
+    return {"Authorization": f"Bearer {token}"}
+
+def test_highlight_crud_and_ownership():
+    ha = _hdr(_make_user("hl1@example.com", "hl1"))
+    hb = _hdr(_make_user("hl2@example.com", "hl2"))
+
+    create = client.post("/api/bible/highlights", json={
+        "book_id": "jhn", "chapter": 3, "verse_start": 16, "color": "blue", "note": "For God so loved"
+    }, headers=ha)
+    assert create.status_code == 200
+    hid = create.json()["id"]
+    assert create.json()["verse_end"] == 16  # range defaults to single verse
+
+    listed = client.get("/api/bible/highlights?book=JHN&chapter=3", headers=ha).json()
+    assert len(listed) == 1 and listed[0]["id"] == hid and listed[0]["color"] == "blue"
+
+    patched = client.patch(f"/api/bible/highlights/{hid}", json={"color": "green", "note": "updated"}, headers=ha)
+    assert patched.status_code == 200 and patched.json()["color"] == "green"
+
+    # Non-owners cannot touch it (404: the row is invisible outside its owner).
+    assert client.patch(f"/api/bible/highlights/{hid}", json={"color": "pink"}, headers=hb).status_code == 404
+    assert client.delete(f"/api/bible/highlights/{hid}", headers=hb).status_code == 404
+
+    mine = client.get("/api/bible/highlights/mine", headers=ha).json()
+    assert mine["total"] == 1 and mine["items"][0]["book_id"] == "JHN"
+
+    assert client.delete(f"/api/bible/highlights/{hid}", headers=ha).status_code == 200
+    assert client.get("/api/bible/highlights?book=JHN&chapter=3", headers=ha).json() == []
+
+def test_highlight_rejects_bad_input():
+    h = _hdr(_make_user("hl3@example.com", "hl3"))
+    base = {"book_id": "JHN", "chapter": 1, "verse_start": 1}
+    assert client.post("/api/bible/highlights", json={**base, "color": "neon"}, headers=h).status_code == 422
+    assert client.post("/api/bible/highlights", json={**base, "book_id": "NOTABOOK", "color": "pink"}, headers=h).status_code == 422
+    assert client.post("/api/bible/highlights", json={**base, "verse_end": 999, "color": "pink"}, headers=h).status_code == 400
+    assert client.post("/api/bible/highlights", json={"book_id": "JHN", "chapter": 1, "verse_start": 5, "verse_end": 2, "color": "pink"}, headers=h).status_code == 400
+    assert client.post("/api/bible/highlights", json={**base, "color": "yellow"}).status_code in (401, 403)
+
+def test_prayer_wall_lifecycle():
+    ha = _hdr(_make_user("pray1@example.com", "pray1"))
+    hb = _hdr(_make_user("pray2@example.com", "pray2"))
+
+    p = client.post("/api/prayer-requests", json={"content": "Healing for mom", "is_anonymous": True}, headers=ha).json()
+    pid = p["id"]
+
+    # Praying requires auth and is idempotent per user.
+    assert client.post(f"/api/prayer-requests/{pid}/pray").status_code in (401, 403)
+    r1 = client.post(f"/api/prayer-requests/{pid}/pray", headers=hb).json()
+    r2 = client.post(f"/api/prayer-requests/{pid}/pray", headers=hb).json()
+    assert r1["prayed_count"] == 1 and r2["prayed_count"] == 1 and r2["you_prayed"] is True
+
+    # Wall annotates the viewer and never leaks the anonymous author's name.
+    wall_b = [x for x in client.get("/api/prayer-requests", headers=hb).json()["items"] if x["id"] == pid][0]
+    assert wall_b["author"] == "Anonymous" and wall_b["you_prayed"] and not wall_b["is_mine"]
+    wall_a = [x for x in client.get("/api/prayer-requests", headers=ha).json()["items"] if x["id"] == pid][0]
+    assert wall_a["is_mine"] and wall_a["author"] == "pray1"
+
+    # Only the owner may mark answered.
+    assert client.patch(f"/api/prayer-requests/{pid}/answer", json={"answered": True, "note": "Healed!"}, headers=hb).status_code == 403
+    assert client.patch(f"/api/prayer-requests/{pid}/answer", json={"answered": True, "note": "Healed!"}, headers=ha).status_code == 200
+
+    active_ids = [x["id"] for x in client.get("/api/prayer-requests?status_filter=active", headers=ha).json()["items"]]
+    assert pid not in active_ids
+    answered = [x for x in client.get("/api/prayer-requests?status_filter=answered", headers=ha).json()["items"] if x["id"] == pid][0]
+    assert answered["answered_note"] == "Healed!" and answered["answered_at"]
+
+    # Un-marking returns it to the wall.
+    client.patch(f"/api/prayer-requests/{pid}/answer", json={"answered": False}, headers=ha)
+    assert pid in [x["id"] for x in client.get("/api/prayer-requests?status_filter=active", headers=ha).json()["items"]]
+
+    # A testimony may link the owner's answered prayer, but nobody else's.
+    t = client.post("/api/testimonies", json={"title": "God healed her", "story": "Mom is back on her feet.", "prayer_id": pid}, headers=ha)
+    assert t.status_code == 200
+    tid = t.json()["id"]
+    assert t.json()["is_approved"] is False and t.json()["prayer_id"] == pid
+    assert client.post("/api/testimonies", json={"title": "x", "story": "y", "prayer_id": pid}, headers=hb).status_code == 400
+
+    # Owner edits stay pending-safe: strangers can't delete.
+    assert client.delete(f"/api/testimonies/{tid}", headers=hb).status_code == 403
+
+    mine = client.get("/api/prayer-requests/mine", headers=ha).json()
+    assert any(x["id"] == pid for x in mine["items"])
+
+def test_moderation_gating_for_testimonies_and_music():
+    ha = _hdr(_make_user("mod1@example.com", "mod1"))
+    admin = _hdr(_make_admin("modadmin@example.com", "modadmin"))
+
+    t = client.post("/api/testimonies", json={"title": "T", "story": "S", "category": "Provision"}, headers=ha).json()
+    # Pending content never reaches the public feed.
+    assert all(x["id"] != t["id"] for x in client.get("/api/testimonies").json()["items"])
+    # Only admins may approve.
+    assert client.patch(f"/api/admin/testimonies/{t['id']}/moderate?approved=true", headers=ha).status_code == 403
+    assert client.patch(f"/api/admin/testimonies/{t['id']}/moderate?approved=true", headers=admin).status_code == 200
+    assert any(x["id"] == t["id"] for x in client.get("/api/testimonies").json()["items"])
+
+    s = client.post("/api/music", json={
+        "title": "Great Is Thy Faithfulness", "artist": "Test Choir",
+        "audio_url": "https://cdn.example.com/song.mp3", "lyrics": "Verse 1…"
+    }, headers=ha).json()
+    assert s["is_approved"] is False
+    assert all(x["id"] != s["id"] for x in client.get("/api/music").json()["items"])
+    assert client.patch(f"/api/admin/songs/{s['id']}/moderate?approved=true", headers=ha).status_code == 403
+    assert client.patch(f"/api/admin/songs/{s['id']}/moderate?approved=true", headers=admin).status_code == 200
+    library = client.get("/api/music").json()["items"]
+    played = next(x for x in library if x["id"] == s["id"])
+    assert played["is_approved"] and played["play_count"] == 0
+
+    # Play tick + favorite toggle are per-user.
+    assert client.post(f"/api/music/{s['id']}/play").json()["play_count"] == 1
+    assert client.post(f"/api/music/{s['id']}/favorite", headers=ha).json()["favorited"] is True
+    assert any(x["id"] == s["id"] for x in client.get("/api/music/favorites", headers=ha).json()["items"])
+    assert client.post(f"/api/music/{s['id']}/favorite", headers=ha).json()["favorited"] is False
+
+    # Admin posts skip the review queue.
+    ta = client.post("/api/testimonies", json={"title": "Pastor's word", "story": "S"}, headers=admin).json()
+    assert ta["is_approved"] is True
+
+def test_media_upload_degrades_and_validates():
+    ha = _hdr(_make_user("media1@example.com", "media1"))
+
+    with patch.object(settings, "CLOUDINARY_CLOUD_NAME", ""), \
+         patch.object(settings, "CLOUDINARY_API_KEY", ""), \
+         patch.object(settings, "CLOUDINARY_API_SECRET", ""):
+        assert client.get("/api/media/status").json() == {"configured": False}
+        resp = client.post("/api/media/upload?kind=audio",
+                           files={"file": ("song.mp3", b"ID3fake", "audio/mpeg")}, headers=ha)
+        assert resp.status_code == 503
+        assert "not configured" in resp.json()["detail"].lower()
+
+    with patch.object(settings, "CLOUDINARY_CLOUD_NAME", "test"), \
+         patch.object(settings, "CLOUDINARY_API_KEY", "key"), \
+         patch.object(settings, "CLOUDINARY_API_SECRET", "secret"):
+        assert client.get("/api/media/status").json() == {"configured": True}
+        # Extension/type validation runs before any SDK network call.
+        bad = client.post("/api/media/upload?kind=audio",
+                          files={"file": ("virus.exe", b"mz", "application/octet-stream")}, headers=ha)
+        assert bad.status_code == 400 and "unsupported" in bad.json()["detail"].lower()
+        wrong_kind = client.post("/api/media/upload?kind=video",
+                                 files={"file": ("song.mp3", b"ID3", "audio/mpeg")}, headers=ha)
+        assert wrong_kind.status_code == 400
+        assert client.post("/api/media/upload?kind=bogus",
+                           files={"file": ("a.mp3", b"x", "audio/mpeg")}, headers=ha).status_code == 400
+    # Uploads require auth.
+    unauth = client.post("/api/media/upload?kind=audio",
+                         files={"file": ("song.mp3", b"ID3", "audio/mpeg")})
+    assert unauth.status_code in (401, 403)

@@ -65,6 +65,9 @@ class SermonCreate(BaseModel):
     speaker_name: str
     video_url: str
     bible_passage: str | None = None
+    video_source: Optional[str] = None      # 'url' | 'cloudinary'
+    video_public_id: Optional[str] = None
+    duration_seconds: Optional[int] = None
 
 class FactCreate(BaseModel):
     title: str
@@ -88,7 +91,7 @@ class UserNoteCreate(BaseModel):
     title: str = "Untitled Note"
     note_text: str
     lesson_id: Optional[int] = None
-    verse_id: Optional[int] = None
+    verse_ref: Optional[str] = None  # e.g. "BSB:JHN:3:16"
 
 class UserNoteUpdate(BaseModel):
     title: Optional[str] = None
@@ -109,3 +112,108 @@ class ChatMessageIn(BaseModel):
     @classmethod
     def strip_content(cls, v: Optional[str]) -> str:
         return (v or "").strip()
+
+# ==================== BIBLE HIGHLIGHTS ====================
+HIGHLIGHT_COLORS = {"yellow", "green", "blue", "pink", "orange", "purple"}
+
+class VerseHighlightCreate(BaseModel):
+    translation: str = "BSB"
+    book_id: str
+    chapter: int
+    verse_start: int
+    verse_end: Optional[int] = None  # defaults to verse_start
+    color: str
+    note: Optional[str] = None
+
+    @field_validator("color")
+    @classmethod
+    def color_allowed(cls, v: str) -> str:
+        if v not in HIGHLIGHT_COLORS:
+            raise ValueError(f"color must be one of {sorted(HIGHLIGHT_COLORS)}")
+        return v
+
+    @field_validator("book_id")
+    @classmethod
+    def normalize_book(cls, v: str) -> str:
+        v = v.strip().upper()
+        if not (2 <= len(v) <= 3):
+            raise ValueError("book_id must be a 2-3 letter USFX code")
+        return v
+
+class VerseHighlightUpdate(BaseModel):
+    color: Optional[str] = None
+    note: Optional[str] = None
+
+    @field_validator("color")
+    @classmethod
+    def color_allowed(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in HIGHLIGHT_COLORS:
+            raise ValueError(f"color must be one of {sorted(HIGHLIGHT_COLORS)}")
+        return v
+
+# ==================== PRAYER LIFECYCLE ====================
+class PrayerAnswerUpdate(BaseModel):
+    answered: bool
+    note: Optional[str] = None
+
+# ==================== TESTIMONIES ====================
+TESTIMONY_CATEGORIES = {"Encouragement", "Healing", "Provision", "Salvation", "Other"}
+
+class TestimonyCreate(BaseModel):
+    title: str
+    story: str
+    category: str = "Encouragement"
+    is_anonymous: bool = False
+    media_url: Optional[str] = None
+    media_public_id: Optional[str] = None
+    media_type: Optional[str] = None  # 'video' | 'audio'
+    prayer_id: Optional[int] = None
+
+    @field_validator("category")
+    @classmethod
+    def category_allowed(cls, v: str) -> str:
+        if v not in TESTIMONY_CATEGORIES:
+            raise ValueError(f"category must be one of {sorted(TESTIMONY_CATEGORIES)}")
+        return v
+
+class TestimonyUpdate(BaseModel):
+    title: Optional[str] = None
+    story: Optional[str] = None
+    category: Optional[str] = None
+    is_anonymous: Optional[bool] = None
+
+# ==================== WORSHIP MUSIC ====================
+SONG_GENRES = {"Worship", "Hymn", "Psalm", "Gospel", "Prayer"}
+
+class SongCreate(BaseModel):
+    title: str
+    artist: str
+    album: Optional[str] = None
+    genre: str = "Worship"
+    lyrics: Optional[str] = None
+    artwork_url: Optional[str] = None
+    audio_url: str
+    audio_public_id: Optional[str] = None
+    duration_seconds: Optional[int] = None
+
+    @field_validator("genre")
+    @classmethod
+    def genre_allowed(cls, v: str) -> str:
+        if v not in SONG_GENRES:
+            raise ValueError(f"genre must be one of {sorted(SONG_GENRES)}")
+        return v
+
+class SongUpdate(BaseModel):
+    title: Optional[str] = None
+    artist: Optional[str] = None
+    album: Optional[str] = None
+    genre: Optional[str] = None
+    lyrics: Optional[str] = None
+    artwork_url: Optional[str] = None
+
+    @field_validator("genre")
+    @classmethod
+    def genre_allowed(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in SONG_GENRES:
+            raise ValueError(f"genre must be one of {sorted(SONG_GENRES)}")
+        return v

@@ -13,6 +13,11 @@ function getYouTubeId(url: string) {
   return (match && match[2].length === 11) ? match[2] : null;
 }
 
+function getVimeoId(url: string) {
+  const match = url.match(/vimeo\.com\/(?:video\/)?(\d+)/);
+  return match ? match[1] : null;
+}
+
 export default function SeriesPage() {
   const params = useParams();
   const seriesId = params.id as string;
@@ -64,13 +69,38 @@ export default function SeriesPage() {
               {activeVideo ? (
                 <div className="bg-white rounded-2xl border border-[#23213A]/10 overflow-hidden shadow-sm">
                   <div className="aspect-video bg-black relative">
-                    {getYouTubeId(activeVideo.video_url) ? (
+                    {activeVideo.video_source === 'cloudinary' ? (
+                      // uploaded sermon file — stream straight from Cloudinary
+                      <video
+                        key={activeVideo.id}
+                        className="w-full h-full"
+                        src={activeVideo.video_url}
+                        controls
+                        preload="metadata"
+                      />
+                    ) : getYouTubeId(activeVideo.video_url) ? (
                       <iframe
                         className="w-full h-full"
                         src={`https://www.youtube.com/embed/${getYouTubeId(activeVideo.video_url)}`}
                         title={activeVideo.title}
                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                         allowFullScreen
+                      />
+                    ) : getVimeoId(activeVideo.video_url) ? (
+                      <iframe
+                        className="w-full h-full"
+                        src={`https://player.vimeo.com/video/${getVimeoId(activeVideo.video_url)}`}
+                        title={activeVideo.title}
+                        allow="autoplay; fullscreen; picture-in-picture"
+                        allowFullScreen
+                      />
+                    ) : /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(activeVideo.video_url) ? (
+                      <video
+                        key={activeVideo.id}
+                        className="w-full h-full"
+                        src={activeVideo.video_url}
+                        controls
+                        preload="metadata"
                       />
                     ) : (
                       <div className="flex items-center justify-center h-full text-white/50 p-4">

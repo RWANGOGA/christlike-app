@@ -1,5 +1,5 @@
 // frontend/src/lib/api.ts
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8002';
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8002';
 
 export const api = {
   login: async (email: string, password: string) => {
@@ -107,6 +107,41 @@ export const api = {
     window.location.href = '/';
   },
 
+  // Public GET: works without a session; attaches the token when present so
+  // the backend can annotate per-viewer state (you_prayed, is_favorite...).
+  getPublic: async (url: string) => {
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+    const res = await fetch(`${API_URL}${url}`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || 'Failed to fetch data');
+    }
+    return res.json();
+  },
+
+  del: async (url: string) => {
+    const token = localStorage.getItem('token');
+    if (!token) throw new Error('Not authenticated');
+
+    const res = await fetch(`${API_URL}${url}`, {
+      method: 'DELETE',
+      headers: { 'Authorization': `Bearer ${token}` },
+    });
+
+    if (res.status === 401) {
+      localStorage.removeItem('token');
+      window.location.href = '/';
+      throw new Error('Session expired');
+    }
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorData.detail || 'Request failed');
+    }
+    return res.json();
+  },
+
   // Multipart upload: let the browser set the Content-Type boundary.
   upload: async (url: string, file: File) => {
     const token = localStorage.getItem('token');
@@ -131,7 +166,45 @@ export const api = {
       throw new Error(errorData.detail || 'Upload failed');
     }
     return res.json();
-  }
+  },
+
+  // XHR-based upload so large media (sermons/music) can show real progress.
+  uploadWithProgress: (
+    url: string,
+    file: File,
+    onProgress: (percent: number) => void,
+  ): Promise<any> =>
+    new Promise((resolve, reject) => {
+      const token = localStorage.getItem('token');
+      if (!token) {
+        reject(new Error('Not authenticated'));
+        return;
+      }
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_URL}${url}`);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => {
+        let parsed: any = {};
+        try { parsed = JSON.parse(xhr.responseText); } catch {}
+        if (xhr.status === 401) {
+          localStorage.removeItem('token');
+          window.location.href = '/';
+          reject(new Error('Session expired'));
+        } else if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed);
+        } else {
+          reject(new Error(parsed?.detail || 'Upload failed'));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error during upload'));
+      xhr.send(formData);
+    })
 };
 
 export type PaginatedResponse<T = any> = {

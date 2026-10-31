@@ -3,6 +3,7 @@ import { Spectral, Inter } from 'next/font/google';
 import './globals.css';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer'; // 👈 Import the new Footer
+import MusicPlayerProvider from '@/components/MusicPlayer';
 
 const spectral = Spectral({
   subsets: ['latin'],
@@ -47,9 +48,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Header is fixed at the top */}
         <Header />
         
-        {/* 👇 Main wrapper grows to fill available space */}
+        {/* Main wrapper grows to fill available space */}
         <main className="flex-grow">
-          {children}
+          <MusicPlayerProvider>
+            {children}
+          </MusicPlayerProvider>
         </main>
 
         {/* Footer sits at the bottom */}

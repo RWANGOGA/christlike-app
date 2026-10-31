@@ -31,6 +31,14 @@ class Settings(BaseSettings):
 
     BREVO_API_KEY: str = ""
 
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+    CLOUDINARY_MEDIA_FOLDER: str = "christlike"
+    MEDIA_MAX_VIDEO_MB: int = 100
+    MEDIA_MAX_AUDIO_MB: int = 40
+    MEDIA_MAX_IMAGE_MB: int = 8
+
     CHAT_UPLOAD_DIR: str = "/tmp/chat_uploads"
     CHAT_MAX_FILE_SIZE: int = 50 * 1024 * 1024  # 50MB
     CHAT_TTL_SECONDS: int = 30 * 24 * 3600  # keep uploaded files 30 days

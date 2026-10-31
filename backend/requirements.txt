@@ -11,3 +11,4 @@ fastapi-mail==1.6.5
 alembic==1.19.1
 pydantic-settings==2.15.0
 python-dotenv==1.2.2
+cloudinary==1.44.0

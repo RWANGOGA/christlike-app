@@ -1,6 +1,6 @@
 # backend/main.py
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect, UploadFile, File
+from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.responses import JSONResponse, FileResponse
@@ -23,14 +23,17 @@ from models import (
     Category, Lesson, SermonSeries, Sermon,
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
-    UserNote, UserHighlight, ChatMessage as ChatMessageModel, ChatFile
+    UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile,
+    PrayerIntercession, Testimony, Song, SongFavorite
 )
 from schemas import (
     UserCreate, UserLogin, Token, UserResponse,
     DevotionCreate, SermonSeriesCreate, SermonCreate,
     FactCreate, PrayerRequestCreate, UserUpdate,
     PaginatedResponse, PaginationParams, ProgressUpdate,
-    UserNoteCreate, UserNoteUpdate, ChatMessageIn
+    UserNoteCreate, UserNoteUpdate, ChatMessageIn,
+    VerseHighlightCreate, VerseHighlightUpdate, PrayerAnswerUpdate,
+    TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate
 )
 from auth import (
     verify_password,
@@ -140,7 +143,7 @@ def create_note(data: UserNoteCreate, current_user: User = Depends(get_current_u
         title=data.title,
         note_text=data.note_text,
         lesson_id=data.lesson_id,
-        verse_id=data.verse_id
+        verse_ref=data.verse_ref
     )
     db.add(new_note)
     db.commit()
@@ -259,6 +262,125 @@ async def get_bible_chapter(book_id: str, chapter: int):
     except httpx.HTTPError as e:
         print(f"Bible API (chapter) fetch failed: {type(e).__name__}: {e}")
         raise HTTPException(status_code=502, detail="Failed to reach Bible API")
+
+# ==================== BIBLE HIGHLIGHTS ====================
+# Verse text lives at bible.helloao.org, never in our DB, so highlights are
+# keyed by reference (translation + book + chapter + verse range).
+
+@app.get("/api/bible/highlights")
+def get_chapter_highlights(
+    book: str, chapter: int, translation: str = BIBLE_TRANSLATION,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """All of the user's highlights for one chapter, grouped by start verse."""
+    rows = (
+        db.query(VerseHighlight)
+        .filter(
+            VerseHighlight.user_id == current_user.id,
+            VerseHighlight.translation == translation,
+            VerseHighlight.book_id == book.upper(),
+            VerseHighlight.chapter == chapter,
+        )
+        .order_by(VerseHighlight.verse_start)
+        .all()
+    )
+    return [
+        {
+            "id": h.id, "color": h.color, "note": h.note,
+            "verse_start": h.verse_start, "verse_end": h.verse_end,
+        }
+        for h in rows
+    ]
+
+@app.post("/api/bible/highlights")
+def create_highlight(
+    data: VerseHighlightCreate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    verse_end = data.verse_end if data.verse_end is not None else data.verse_start
+    if data.chapter < 1 or data.verse_start < 1 or verse_end < data.verse_start:
+        raise HTTPException(status_code=400, detail="Invalid verse range.")
+    if verse_end - data.verse_start > 200:
+        raise HTTPException(status_code=400, detail="Highlight range too large (max 200 verses).")
+
+    highlight = VerseHighlight(
+        user_id=current_user.id,
+        translation=data.translation,
+        book_id=data.book_id,
+        chapter=data.chapter,
+        verse_start=data.verse_start,
+        verse_end=verse_end,
+        color=data.color,
+        note=(data.note or "").strip() or None,
+    )
+    db.add(highlight)
+    db.commit()
+    db.refresh(highlight)
+    return {
+        "id": highlight.id, "color": highlight.color, "note": highlight.note,
+        "verse_start": highlight.verse_start, "verse_end": highlight.verse_end,
+    }
+
+@app.patch("/api/bible/highlights/{highlight_id}")
+def update_highlight(
+    highlight_id: int, data: VerseHighlightUpdate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    highlight = db.query(VerseHighlight).filter(
+        VerseHighlight.id == highlight_id, VerseHighlight.user_id == current_user.id
+    ).first()
+    if not highlight:
+        raise HTTPException(status_code=404, detail="Highlight not found")
+    if data.color is not None:
+        highlight.color = data.color
+    if data.note is not None:
+        highlight.note = data.note.strip() or None
+    db.commit()
+    db.refresh(highlight)
+    return {
+        "id": highlight.id, "color": highlight.color, "note": highlight.note,
+        "verse_start": highlight.verse_start, "verse_end": highlight.verse_end,
+    }
+
+@app.delete("/api/bible/highlights/{highlight_id}")
+def delete_highlight(
+    highlight_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    highlight = db.query(VerseHighlight).filter(
+        VerseHighlight.id == highlight_id, VerseHighlight.user_id == current_user.id
+    ).first()
+    if not highlight:
+        raise HTTPException(status_code=404, detail="Highlight not found")
+    db.delete(highlight)
+    db.commit()
+    return {"message": "Highlight removed"}
+
+@app.get("/api/bible/highlights/mine")
+def list_my_highlights(
+    page: int = 1, page_size: int = 50,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Paged browser of every highlight the user has made (for /highlights)."""
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    query = db.query(VerseHighlight).filter(VerseHighlight.user_id == current_user.id)
+    total = query.count()
+    rows = query.order_by(VerseHighlight.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    return {
+        "items": [
+            {
+                "id": h.id, "translation": h.translation, "book_id": h.book_id,
+                "chapter": h.chapter, "verse_start": h.verse_start, "verse_end": h.verse_end,
+                "color": h.color, "note": h.note,
+                "created_at": h.created_at.isoformat() if h.created_at else None,
+            }
+            for h in rows
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 # ==================== CONTENT ENDPOINTS ====================
 @app.get("/api/categories")
@@ -498,6 +620,9 @@ def create_sermon(series_id: int, data: SermonCreate, admin: User = Depends(requ
         speaker_name=data.speaker_name,
         video_url=data.video_url,
         bible_passage=data.bible_passage,
+        video_source=data.video_source or "url",
+        video_public_id=data.video_public_id,
+        duration_seconds=int(data.duration_seconds) if data.duration_seconds else None,
         sermon_date=datetime.now(timezone.utc)
     )
     db.add(new_sermon)
@@ -542,13 +667,87 @@ def create_fact(data: FactCreate, admin: User = Depends(require_admin), db: Sess
     return new_fact
 
 # ==================== PRAYER WALL (SECURE) ====================
+def _optional_user(request: Request, db: Session) -> Optional[User]:
+    """Best-effort auth for public feeds: decodes the bearer token when
+    present but never rejects the request when it isn't."""
+    header = request.headers.get("Authorization") or ""
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        email = payload.get("sub")
+        if not email:
+            return None
+    except JWTError:
+        return None
+    return db.query(User).filter(User.email == email).first()
+
+def _prayer_dicts(prayers: List[PrayerRequest], viewer: Optional[User], db: Session) -> List[dict]:
+    """Serialize prayers for the wall: hides the author of anonymous posts
+    (never leaks user_id for them) and annotates per-viewer state."""
+    ids = [p.id for p in prayers]
+    prayed_ids: set = set()
+    if viewer and ids:
+        prayed_ids = {
+            row[0]
+            for row in db.query(PrayerIntercession.prayer_id).filter(
+                PrayerIntercession.user_id == viewer.id,
+                PrayerIntercession.prayer_id.in_(ids),
+            ).all()
+        }
+    out = []
+    for p in prayers:
+        is_mine = bool(viewer and p.user_id == viewer.id)
+        author = "Anonymous" if p.is_anonymous and not is_mine else (p.user.username if p.user else "Unknown")
+        out.append({
+            "id": p.id,
+            "content": p.content,
+            "is_anonymous": p.is_anonymous,
+            "prayed_count": p.prayed_count,
+            "is_resolved": p.is_resolved,
+            "answered_at": p.answered_at.isoformat() if p.answered_at else None,
+            "answered_note": p.answered_note,
+            "created_at": p.created_at.isoformat() if p.created_at else None,
+            "author": author,
+            "is_mine": is_mine,
+            "you_prayed": p.id in prayed_ids,
+        })
+    return out
+
 @app.get("/api/prayer-requests")
-def get_active_prayers(db: Session = Depends(get_db), params: PaginationParams = Depends()):
-    query = db.query(PrayerRequest).filter(PrayerRequest.is_resolved == False)
+def get_prayer_requests(
+    request: Request,
+    status_filter: str = "active",
+    db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    """Wall feed. status_filter: active | answered | all."""
+    query = db.query(PrayerRequest)
+    if status_filter == "active":
+        query = query.filter(PrayerRequest.is_resolved == False)
+    elif status_filter == "answered":
+        query = query.filter(PrayerRequest.is_resolved == True)
     total = query.count()
     items = query.order_by(PrayerRequest.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
     return PaginatedResponse(
-        items=items,
+        items=_prayer_dicts(items, _optional_user(request, db), db),
+        total=total,
+        page=params.page,
+        page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.get("/api/prayer-requests/mine")
+def get_my_prayers(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    query = db.query(PrayerRequest).filter(PrayerRequest.user_id == current_user.id)
+    total = query.count()
+    items = query.order_by(PrayerRequest.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    return PaginatedResponse(
+        items=_prayer_dicts(items, current_user, db),
         total=total,
         page=params.page,
         page_size=params.page_size,
@@ -568,13 +767,65 @@ def create_prayer(data: PrayerRequestCreate, current_user: User = Depends(get_cu
     return new_prayer
 
 @app.post("/api/prayer-requests/{prayer_id}/pray")
-def pray_for_request(prayer_id: int, db: Session = Depends(get_db)):
+def pray_for_request(
+    prayer_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Idempotent per user: the unique (user, prayer) row is the source of
+    truth, so tapping the button repeatedly can't inflate the count."""
     prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
     if not prayer:
         raise HTTPException(status_code=404, detail="Prayer not found")
-    prayer.prayed_count += 1
+    existing = db.query(PrayerIntercession).filter(
+        PrayerIntercession.user_id == current_user.id,
+        PrayerIntercession.prayer_id == prayer_id,
+    ).first()
+    if not existing:
+        db.add(PrayerIntercession(user_id=current_user.id, prayer_id=prayer_id))
+        db.commit()
+    count = db.query(sql_func.count(PrayerIntercession.id)).filter(
+        PrayerIntercession.prayer_id == prayer_id
+    ).scalar() or 0
+    prayer.prayed_count = count
     db.commit()
-    return {"prayed_count": prayer.prayed_count}
+    return {"prayed_count": count, "you_prayed": True}
+
+@app.patch("/api/prayer-requests/{prayer_id}/answer")
+def mark_prayer_answered(
+    prayer_id: int, data: PrayerAnswerUpdate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Owner-only: mark your own request answered (with a short praise note)
+    or un-mark it again."""
+    prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
+    if not prayer:
+        raise HTTPException(status_code=404, detail="Prayer not found")
+    if prayer.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the author can mark this request answered.")
+    if data.answered:
+        prayer.is_resolved = True
+        prayer.answered_at = datetime.now(timezone.utc)
+        prayer.answered_note = (data.note or "").strip() or None
+    else:
+        prayer.is_resolved = False
+        prayer.answered_at = None
+        prayer.answered_note = None
+    db.commit()
+    return {"message": "Marked as answered" if data.answered else "Moved back to the wall", "is_resolved": prayer.is_resolved}
+
+@app.delete("/api/prayer-requests/{prayer_id}")
+def delete_own_prayer(
+    prayer_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
+    if not prayer:
+        raise HTTPException(status_code=404, detail="Prayer not found")
+    if prayer.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Only the author or an admin can delete this request.")
+    db.delete(prayer)
+    db.commit()
+    return {"message": "Deleted"}
 
 # ==================== ADMIN PRAYER MODERATION ====================
 @app.get("/api/admin/prayer-requests")
@@ -595,6 +846,7 @@ def resolve_prayer(prayer_id: int, admin: User = Depends(require_admin), db: Ses
     prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
     if not prayer: raise HTTPException(status_code=404, detail="Not found")
     prayer.is_resolved = True
+    prayer.answered_at = datetime.now(timezone.utc)
     db.commit()
     return {"message": "Marked as answered"}
 
@@ -605,6 +857,368 @@ def delete_prayer(prayer_id: int, admin: User = Depends(require_admin), db: Sess
     db.delete(prayer)
     db.commit()
     return {"message": "Deleted"}
+
+# ==================== MEDIA UPLOADS (CLOUDINARY) ====================
+from media import upload_media, cloudinary_configured
+
+@app.get("/api/media/status")
+def media_status():
+    """ Lets the UI decide between 'upload' and 'paste a link' affordances."""
+    return {"configured": cloudinary_configured()}
+
+@app.post("/api/media/upload")
+async def media_upload(
+    file: UploadFile = File(...), kind: str = "audio",
+    current_user: User = Depends(get_current_user),
+):
+    """Shared chunked upload used by sermons (admin), testimonies and music.
+    Returns Cloudinary metadata; the calling feature stores the secure_url."""
+    if kind not in ("video", "audio", "image"):
+        raise HTTPException(status_code=400, detail="kind must be video, audio or image.")
+    prefix = f"{kind}-u{current_user.id}-{uuid.uuid4().hex[:8]}"
+    return await upload_media(file, kind, prefix)
+
+# ==================== TESTIMONIES ====================
+def _testimony_dict(t: Testimony, viewer: Optional[User] = None) -> dict:
+    is_mine = bool(viewer and t.user_id == viewer.id)
+    return {
+        "id": t.id,
+        "title": t.title,
+        "story": t.story,
+        "category": t.category,
+        "is_anonymous": t.is_anonymous,
+        "author": "Anonymous" if t.is_anonymous and not is_mine else (t.user.username if t.user else "Unknown"),
+        "media_url": t.media_url,
+        "media_type": t.media_type,
+        "is_approved": t.is_approved,
+        "prayer_id": t.prayer_id,
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+        "is_mine": is_mine,
+    }
+
+@app.get("/api/testimonies")
+def get_testimonies(
+    category: Optional[str] = None,
+    db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    query = db.query(Testimony).filter(Testimony.is_approved == True)
+    if category:
+        query = query.filter(Testimony.category == category)
+    total = query.count()
+    items = query.order_by(Testimony.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    return PaginatedResponse(
+        items=[_testimony_dict(t) for t in items],
+        total=total, page=params.page, page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.get("/api/testimonies/mine")
+def get_my_testimonies(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    query = db.query(Testimony).filter(Testimony.user_id == current_user.id)
+    total = query.count()
+    items = query.order_by(Testimony.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    return PaginatedResponse(
+        items=[_testimony_dict(t, current_user) for t in items],
+        total=total, page=params.page, page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.post("/api/testimonies")
+def create_testimony(
+    data: TestimonyCreate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    if data.prayer_id is not None:
+        prayer = db.query(PrayerRequest).filter(
+            PrayerRequest.id == data.prayer_id, PrayerRequest.user_id == current_user.id
+        ).first()
+        if not prayer:
+            raise HTTPException(status_code=400, detail="prayer_id must be one of your own requests.")
+    testimony = Testimony(
+        user_id=current_user.id,
+        title=data.title.strip(),
+        story=data.story,
+        category=data.category,
+        is_anonymous=data.is_anonymous,
+        media_url=data.media_url,
+        media_public_id=data.media_public_id,
+        media_type=data.media_type,
+        prayer_id=data.prayer_id,
+        is_approved=current_user.is_admin,  # admin posts skip the queue
+    )
+    db.add(testimony)
+    db.commit()
+    db.refresh(testimony)
+    return _testimony_dict(testimony, current_user)
+
+@app.patch("/api/testimonies/{testimony_id}")
+def update_testimony(
+    testimony_id: int, data: TestimonyUpdate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    testimony = db.query(Testimony).filter(Testimony.id == testimony_id).first()
+    if not testimony:
+        raise HTTPException(status_code=404, detail="Testimony not found")
+    if testimony.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your testimony.")
+    if data.title is not None:
+        testimony.title = data.title.strip()
+    if data.story is not None:
+        testimony.story = data.story
+    if data.category is not None:
+        testimony.category = data.category
+    if data.is_anonymous is not None:
+        testimony.is_anonymous = data.is_anonymous
+    # Content edits by non-admins go back through moderation.
+    if not current_user.is_admin:
+        testimony.is_approved = False
+    db.commit()
+    db.refresh(testimony)
+    return _testimony_dict(testimony, current_user)
+
+@app.delete("/api/testimonies/{testimony_id}")
+def delete_testimony(
+    testimony_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    testimony = db.query(Testimony).filter(Testimony.id == testimony_id).first()
+    if not testimony:
+        raise HTTPException(status_code=404, detail="Testimony not found")
+    if testimony.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your testimony.")
+    db.delete(testimony)
+    db.commit()
+    return {"message": "Deleted"}
+
+@app.get("/api/admin/testimonies")
+def admin_list_testimonies(
+    only_pending: bool = False,
+    admin: User = Depends(require_admin), db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    query = db.query(Testimony)
+    if only_pending:
+        query = query.filter(Testimony.is_approved == False)
+    total = query.count()
+    items = query.order_by(Testimony.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    return PaginatedResponse(
+        items=[_testimony_dict(t, admin) for t in items],
+        total=total, page=params.page, page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.patch("/api/admin/testimonies/{testimony_id}/moderate")
+def admin_moderate_testimony(
+    testimony_id: int, approved: bool,
+    admin: User = Depends(require_admin), db: Session = Depends(get_db),
+):
+    testimony = db.query(Testimony).filter(Testimony.id == testimony_id).first()
+    if not testimony:
+        raise HTTPException(status_code=404, detail="Testimony not found")
+    testimony.is_approved = approved
+    db.commit()
+    return {"message": "Approved" if approved else "Unapproved", "is_approved": testimony.is_approved}
+
+# ==================== WORSHIP MUSIC ====================
+def _song_dict(s: Song, viewer: Optional[User] = None, favorited_ids: Optional[set] = None) -> dict:
+    return {
+        "id": s.id,
+        "title": s.title,
+        "artist": s.artist,
+        "album": s.album,
+        "genre": s.genre,
+        "lyrics": s.lyrics,
+        "artwork_url": s.artwork_url,
+        "audio_url": s.audio_url,
+        "duration_seconds": s.duration_seconds,
+        "play_count": s.play_count,
+        "is_approved": s.is_approved,
+        "uploader": s.uploader.username if s.uploader else "Unknown",
+        "uploader_id": s.uploader_id,
+        "is_mine": bool(viewer and s.uploader_id == viewer.id),
+        "is_favorite": bool(favorited_ids and s.id in favorited_ids),
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+    }
+
+def _favorited_song_ids(user: Optional[User], song_ids: List[int], db: Session) -> set:
+    if not user or not song_ids:
+        return set()
+    return {
+        row[0]
+        for row in db.query(SongFavorite.song_id).filter(
+            SongFavorite.user_id == user.id, SongFavorite.song_id.in_(song_ids)
+        ).all()
+    }
+
+@app.get("/api/music")
+def get_songs(
+    request: Request,
+    genre: Optional[str] = None, q: Optional[str] = None,
+    db: Session = Depends(get_db), params: PaginationParams = Depends(),
+):
+    query = db.query(Song).filter(Song.is_approved == True)
+    if genre:
+        query = query.filter(Song.genre == genre)
+    if q:
+        like = f"%{q.strip()}%"
+        query = query.filter(Song.title.ilike(like) | Song.artist.ilike(like))
+    total = query.count()
+    items = query.order_by(Song.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    viewer = _optional_user(request, db)
+    favs = _favorited_song_ids(viewer, [s.id for s in items], db)
+    return PaginatedResponse(
+        items=[_song_dict(s, viewer, favs) for s in items],
+        total=total, page=params.page, page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.get("/api/music/mine")
+def get_my_songs(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    query = db.query(Song).filter(Song.uploader_id == current_user.id)
+    total = query.count()
+    items = query.order_by(Song.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    favs = _favorited_song_ids(current_user, [s.id for s in items], db)
+    return PaginatedResponse(
+        items=[_song_dict(s, current_user, favs) for s in items],
+        total=total, page=params.page, page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.get("/api/music/favorites")
+def get_favorite_songs(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(Song)
+        .join(SongFavorite, SongFavorite.song_id == Song.id)
+        .filter(SongFavorite.user_id == current_user.id)
+        .order_by(SongFavorite.created_at.desc())
+        .all()
+    )
+    favs = {s.id for s in rows}
+    return {"items": [_song_dict(s, current_user, favs) for s in rows]}
+
+@app.post("/api/music")
+def create_song(
+    data: SongCreate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    song = Song(
+        uploader_id=current_user.id,
+        title=data.title.strip(),
+        artist=data.artist.strip(),
+        album=(data.album or "").strip() or None,
+        genre=data.genre,
+        lyrics=data.lyrics,
+        artwork_url=data.artwork_url,
+        audio_url=data.audio_url,
+        audio_public_id=data.audio_public_id,
+        duration_seconds=data.duration_seconds,
+        is_approved=current_user.is_admin,
+    )
+    db.add(song)
+    db.commit()
+    db.refresh(song)
+    return _song_dict(song, current_user)
+
+@app.post("/api/music/{song_id}/play")
+def tick_song_play(song_id: int, db: Session = Depends(get_db)):
+    song = db.query(Song).filter(Song.id == song_id, Song.is_approved == True).first()
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+    song.play_count = (song.play_count or 0) + 1
+    db.commit()
+    return {"play_count": song.play_count}
+
+@app.post("/api/music/{song_id}/favorite")
+def toggle_song_favorite(
+    song_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    song = db.query(Song).filter(Song.id == song_id).first()
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+    existing = db.query(SongFavorite).filter(
+        SongFavorite.user_id == current_user.id, SongFavorite.song_id == song_id
+    ).first()
+    if existing:
+        db.delete(existing)
+        db.commit()
+        return {"favorited": False}
+    db.add(SongFavorite(user_id=current_user.id, song_id=song_id))
+    db.commit()
+    return {"favorited": True}
+
+@app.patch("/api/music/{song_id}")
+def update_song(
+    song_id: int, data: SongUpdate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    song = db.query(Song).filter(Song.id == song_id).first()
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+    if song.uploader_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your song.")
+    for field in ("title", "artist", "album", "genre", "lyrics", "artwork_url"):
+        value = getattr(data, field)
+        if value is not None:
+            setattr(song, field, value)
+    if not current_user.is_admin:
+        song.is_approved = False  # metadata edits re-enter moderation
+    db.commit()
+    db.refresh(song)
+    return _song_dict(song, current_user)
+
+@app.delete("/api/music/{song_id}")
+def delete_song(
+    song_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    song = db.query(Song).filter(Song.id == song_id).first()
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+    if song.uploader_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your song.")
+    db.delete(song)  # the Cloudinary asset stays behind; public_id kept if cleanup is ever added
+    db.commit()
+    return {"message": "Deleted"}
+
+@app.get("/api/admin/songs")
+def admin_list_songs(
+    only_pending: bool = False,
+    admin: User = Depends(require_admin), db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    query = db.query(Song)
+    if only_pending:
+        query = query.filter(Song.is_approved == False)
+    total = query.count()
+    items = query.order_by(Song.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    favs = _favorited_song_ids(admin, [s.id for s in items], db)
+    return PaginatedResponse(
+        items=[_song_dict(s, admin, favs) for s in items],
+        total=total, page=params.page, page_size=params.page_size,
+        pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.patch("/api/admin/songs/{song_id}/moderate")
+def admin_moderate_song(
+    song_id: int, approved: bool,
+    admin: User = Depends(require_admin), db: Session = Depends(get_db),
+):
+    song = db.query(Song).filter(Song.id == song_id).first()
+    if not song:
+        raise HTTPException(status_code=404, detail="Song not found")
+    song.is_approved = approved
+    db.commit()
+    return {"message": "Approved" if approved else "Unapproved", "is_approved": song.is_approved}
 
 @app.get("/api/stats")
 def get_platform_stats(db: Session = Depends(get_db)):

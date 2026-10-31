@@ -30,8 +30,12 @@ class User(Base):
     progress = relationship("UserProgress", back_populates="user")
     notes = relationship("UserNote", back_populates="user")
     prayer_requests = relationship("PrayerRequest", back_populates="user")
-    highlights = relationship("UserHighlight", back_populates="user")
+    highlights = relationship("VerseHighlight", back_populates="user")
     chat_messages = relationship("ChatMessage", back_populates="sender")
+    testimonies = relationship("Testimony", back_populates="user")
+    uploaded_songs = relationship("Song", back_populates="uploader")
+    favorite_songs = relationship("SongFavorite", back_populates="user")
+    intercessions = relationship("PrayerIntercession", back_populates="user")
 
 # ==================== BIBLE MODELS ====================
 class BibleBook(Base):
@@ -65,7 +69,6 @@ class BibleVerse(Base):
     translation = Column(String(20), default="WEB")  # World English Bible
     
     chapter = relationship("BibleChapter", back_populates="verses")
-    highlights = relationship("UserHighlight", back_populates="verse")
 
 # ==================== CONTENT CATEGORIES ====================
 class Category(Base):
@@ -119,7 +122,10 @@ class Sermon(Base):
     speaker_name = Column(String(255))
     sermon_date = Column(DateTime)
     bible_passage = Column(String(255))
-    video_url = Column(String(500))  # YouTube, Vimeo, or custom video host
+    video_url = Column(String(500))  # YouTube, Vimeo, or Cloudinary stream URL
+    video_source = Column(String(20), default="url")  # 'url' (link paste) | 'cloudinary' (uploaded)
+    video_public_id = Column(String(255), nullable=True)  # Cloudinary public_id, enables later replace/delete
+    duration_seconds = Column(Integer, nullable=True)  # reported by Cloudinary on upload
     duration_minutes = Column(Integer)
     order_index = Column(Integer)
     
@@ -161,9 +167,29 @@ class PrayerRequest(Base):
     is_anonymous = Column(Boolean, default=False)
     prayed_count = Column(Integer, default=0)
     is_resolved = Column(Boolean, default=False)
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+    answered_note = Column(Text, nullable=True)  # short praise report when the owner marks it answered
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
     user = relationship("User", back_populates="prayer_requests")
+    intercessions = relationship("PrayerIntercession", back_populates="prayer", cascade="all, delete-orphan")
+
+class PrayerIntercession(Base):
+    """One row per user per prayer request: makes 'I prayed' counts
+    per-person and idempotent instead of a freely-incrementable counter."""
+    __tablename__ = "prayer_intercessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    prayer_id = Column(Integer, ForeignKey("prayer_requests.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'prayer_id', name='_user_prayer_uc'),
+    )
+
+    user = relationship("User", back_populates="intercessions")
+    prayer = relationship("PrayerRequest", back_populates="intercessions")
 
 # ==================== USER PROGRESS & ACTIVITY ====================
 class UserProgress(Base):
@@ -178,18 +204,24 @@ class UserProgress(Base):
     
     user = relationship("User", back_populates="progress")
 
-class UserHighlight(Base):
-    __tablename__ = "user_highlights"
-    
+class VerseHighlight(Base):
+    """Marker-pen highlight over a verse range in the (proxied) Bible text.
+    Verse text is never stored in our DB, so highlights key on the reference
+    (translation + USFX book id + chapter + verse range), not bible_verses.id."""
+    __tablename__ = "verse_highlights"
+
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"))
-    verse_id = Column(Integer, ForeignKey("bible_verses.id"))
-    highlight_text = Column(Text)
-    color = Column(String(20))  # Highlight color
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    translation = Column(String(20), nullable=False, default="BSB")
+    book_id = Column(String(10), nullable=False)   # USFX id, e.g. "JHN"
+    chapter = Column(Integer, nullable=False)
+    verse_start = Column(Integer, nullable=False)
+    verse_end = Column(Integer, nullable=False)    # == verse_start for a single verse
+    color = Column(String(20), nullable=False)     # allowlisted key: yellow|green|blue|pink|orange|purple
+    note = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    
+
     user = relationship("User", back_populates="highlights")
-    verse = relationship("BibleVerse", back_populates="highlights")
 
 class UserNote(Base):
     __tablename__ = "user_notes"
@@ -198,12 +230,68 @@ class UserNote(Base):
     user_id = Column(Integer, ForeignKey("users.id"))
     title = Column(String(255), default="Untitled Note")
     lesson_id = Column(Integer, ForeignKey("lessons.id"), nullable=True)
-    verse_id = Column(Integer, ForeignKey("bible_verses.id"), nullable=True)
+    verse_ref = Column(String(40), nullable=True)  # "BSB:JHN:3:16" — notes now anchor to proxied verses
     note_text = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     
     user = relationship("User", back_populates="notes")
+
+# ==================== TESTIMONIES ====================
+class Testimony(Base):
+    __tablename__ = "testimonies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    story = Column(Text, nullable=False)
+    category = Column(String(50), default="Encouragement")  # Encouragement|Healing|Provision|Salvation|Other
+    is_anonymous = Column(Boolean, default=False)
+    media_url = Column(String(500), nullable=True)        # Cloudinary secure_url (optional video/audio)
+    media_public_id = Column(String(255), nullable=True)
+    media_type = Column(String(10), nullable=True)        # 'video' | 'audio'
+    is_approved = Column(Boolean, default=False, index=True)  # admin-curated wall; admin uploads auto-approve
+    prayer_id = Column(Integer, ForeignKey("prayer_requests.id"), nullable=True)  # link to an answered request
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User", back_populates="testimonies")
+
+# ==================== WORSHIP MUSIC ====================
+class Song(Base):
+    __tablename__ = "songs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    uploader_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    artist = Column(String(255), nullable=False)
+    album = Column(String(255), nullable=True)
+    genre = Column(String(50), default="Worship")  # Worship|Hymn|Psalm|Gospel|Prayer
+    lyrics = Column(Text, nullable=True)
+    artwork_url = Column(String(500), nullable=True)
+    audio_url = Column(String(500), nullable=False)          # Cloudinary secure_url
+    audio_public_id = Column(String(255), nullable=True)
+    duration_seconds = Column(Integer, nullable=True)
+    play_count = Column(Integer, default=0)
+    is_approved = Column(Boolean, default=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    uploader = relationship("User", back_populates="uploaded_songs")
+    favorited_by = relationship("SongFavorite", back_populates="song", cascade="all, delete-orphan")
+
+class SongFavorite(Base):
+    __tablename__ = "song_favorites"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    song_id = Column(Integer, ForeignKey("songs.id"), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint('user_id', 'song_id', name='_user_song_uc'),
+    )
+
+    user = relationship("User", back_populates="favorite_songs")
+    song = relationship("Song", back_populates="favorited_by")
 
 # ==================== COMMUNITY CHAT ====================
 class ChatFile(Base):
