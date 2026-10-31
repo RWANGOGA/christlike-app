@@ -4,13 +4,10 @@
    the persistent mini player (MusicPlayerProvider in the root layout). The
    song modal shows the lyrics scrolling while the track plays. */
 import { useState, useEffect, useCallback } from 'react';
-import Link from 'next/link';
-import Sidebar from '@/components/Sidebar';
+import { PageShell, PageHeader, Card, Field, inputCls, textareaCls, btn, Chip, Alert } from '@/components/ui';
 import { api, API_URL } from '@/lib/api';
 import { useMusicPlayer, PlayableSong } from '@/components/MusicPlayer';
-import {
-  Music, Search, Play, Heart, ArrowLeft, Upload, X, Clock, Pencil, Trash2, ListMusic,
-} from 'lucide-react';
+import { Music, Search, Play, Heart, Upload, Clock, Pencil, Trash2, ListMusic, X } from 'lucide-react';
 
 interface Song {
   id: number;
@@ -219,74 +216,47 @@ export default function MusicPage() {
     s.duration_seconds ? `${Math.floor(s.duration_seconds / 60)}:${String(s.duration_seconds % 60).padStart(2, '0')}` : '';
 
   return (
-    <div className="flex min-h-screen bg-[#FBF7EE]">
-      <Sidebar />
-      {/* extra bottom padding so the fixed mini-player never covers the last row */}
-      <div className={`flex-1 ml-0 md:ml-64 pt-20 md:pt-8 px-4 md:px-8 pb-8 ${player.isOpen ? 'pb-28' : ''} max-w-5xl mx-auto w-full`}>
-        <Link href="/dashboard" className="inline-flex items-center gap-1.5 text-sm text-[#23213A]/60 hover:text-[#23213A] mb-4">
-          <ArrowLeft className="w-4 h-4" /> Back
-        </Link>
+    <PageShell width="lg">
+      <PageHeader
+        back={{ href: '/dashboard', label: 'Back' }}
+        eyebrow="Worship"
+        title="Worship Music"
+        subtitle="Songs to lift your heart — play, favorite, and sing along."
+        actions={isAuthed ? (
+          <button onClick={() => { setFormOpen((o) => !o); if (formOpen) resetForm(); }} className={btn('primary', 'px-4 py-2.5')}>
+            {formOpen ? 'Close' : 'Upload song'}
+          </button>
+        ) : undefined}
+      />
 
-        <header className="flex items-start justify-between gap-4 mb-6">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#E3A857]/15 flex items-center justify-center">
-              <Music className="w-5 h-5 text-[#E3A857]" />
-            </div>
-            <div>
-              <h1 className="font-[family-name:var(--font-display)] text-xl md:text-2xl text-[#23213A]">Worship Music</h1>
-              <p className="text-[#23213A]/50 text-sm mt-0.5">Songs to lift your heart — play, favorite, and sing along.</p>
-            </div>
-          </div>
-          {isAuthed && (
-            <button
-              onClick={() => { setFormOpen((o) => !o); if (formOpen) resetForm(); }}
-              className="px-4 py-2.5 rounded-xl bg-[#23213A] text-[#FBF7EE] text-sm font-medium hover:bg-[#171B33] transition whitespace-nowrap"
-            >
-              {formOpen ? 'Close' : 'Upload song'}
-            </button>
-          )}
-        </header>
-
-        {/* Upload / edit form */}
-        {formOpen && (
-          <form onSubmit={submitSong} className="bg-white p-4 md:p-6 rounded-2xl border border-[#23213A]/10 shadow-sm mb-8 space-y-4">
-            <h2 className="font-[family-name:var(--font-display)] text-lg text-[#23213A]">
-              {editingId ? 'Edit song' : 'Share a song'}
-            </h2>
-            {formError && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{formError}</p>}
+      {/* Upload / edit form */}
+      {formOpen && (
+        <Card className="p-4 md:p-6 mb-8">
+          <form onSubmit={submitSong} className="space-y-4">
+            <h2 className="font-display text-lg text-ink">{editingId ? 'Edit song' : 'Share a song'}</h2>
+            {formError && <Alert tone="red">{formError}</Alert>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Song title *"
-                className="px-4 py-3 rounded-lg border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#E3A857]" maxLength={200} />
-              <input value={f.artist} onChange={(e) => setF({ ...f, artist: e.target.value })} placeholder="Artist / ministry *"
-                className="px-4 py-3 rounded-lg border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#E3A857]" maxLength={120} />
-              <input value={f.album} onChange={(e) => setF({ ...f, album: e.target.value })} placeholder="Album (optional)"
-                className="px-4 py-3 rounded-lg border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#E3A857]" />
-              <input value={f.artwork_url} onChange={(e) => setF({ ...f, artwork_url: e.target.value })} placeholder="Artwork image URL (optional)"
-                className="px-4 py-3 rounded-lg border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#E3A857]" type="url" />
+              <Field label="Song title" required><input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} className={inputCls} maxLength={200} /></Field>
+              <Field label="Artist / ministry" required><input value={f.artist} onChange={(e) => setF({ ...f, artist: e.target.value })} className={inputCls} maxLength={120} /></Field>
+              <Field label="Album"><input value={f.album} onChange={(e) => setF({ ...f, album: e.target.value })} className={inputCls} /></Field>
+              <Field label="Artwork image URL"><input value={f.artwork_url} onChange={(e) => setF({ ...f, artwork_url: e.target.value })} className={inputCls} type="url" /></Field>
             </div>
             <div className="flex flex-wrap gap-2">
-              {GENRES.map((g) => (
-                <button type="button" key={g} onClick={() => setF({ ...f, genre: g })}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition ${
-                    f.genre === g ? 'bg-[#23213A] text-[#FBF7EE]' : 'bg-[#23213A]/5 text-[#23213A]/60 hover:bg-[#23213A]/10'
-                  }`}>
-                  {g}
-                </button>
-              ))}
+              {GENRES.map((g) => <Chip key={g} label={g} active={f.genre === g} onClick={() => setF({ ...f, genre: g })} />)}
             </div>
 
             {/* audio track */}
-            <div className="border border-[#23213A]/10 rounded-xl p-4 space-y-3">
-              <p className="text-sm font-medium text-[#23213A]/75">Audio track *</p>
+            <div className="border border-ink/10 rounded-xl p-4 space-y-3">
+              <p className="text-sm font-medium text-ink/75">Audio track *</p>
               {uploadProgress !== null ? (
                 <div className="flex items-center gap-3">
-                  <div className="flex-1 h-2 rounded-full bg-[#23213A]/10 overflow-hidden">
-                    <div className="h-full bg-[#E3A857] transition-all" style={{ width: `${uploadProgress}%` }} />
+                  <div className="flex-1 h-2 rounded-full bg-ink/10 overflow-hidden">
+                    <div className="h-full bg-gold transition-all" style={{ width: `${uploadProgress}%` }} />
                   </div>
-                  <span className="text-xs text-[#23213A]/60 tabular-nums">{uploadProgress}%</span>
+                  <span className="text-xs text-ink/60 tabular-nums">{uploadProgress}%</span>
                 </div>
               ) : cloudReady && !editingId ? (
-                <label className="flex items-center gap-2 px-4 py-3 rounded-lg border border-dashed border-[#23213A]/25 text-sm text-[#23213A]/60 hover:border-[#E3A857] cursor-pointer transition">
+                <label className="flex items-center gap-2 px-4 py-3 rounded-lg border border-dashed border-ink/25 text-sm text-ink/60 hover:border-gold cursor-pointer transition">
                   <Upload className="w-4 h-4" />
                   {f.audio_url && audioPublicId ? 'Uploaded ✓ — choose another to replace' : 'Choose audio file (mp3, m4a, ogg…)'}
                   <input type="file" accept="audio/*" className="hidden" onChange={(e) => handleAudioFile(e.target.files?.[0] || null)} />
@@ -294,203 +264,187 @@ export default function MusicPage() {
               ) : null}
               <input value={f.audio_url} onChange={(e) => { setF({ ...f, audio_url: e.target.value }); setAudioPublicId(null); }}
                 placeholder={cloudReady ? '…or paste an audio URL' : 'Paste the audio file URL *'}
-                className="w-full px-4 py-3 rounded-lg border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#E3A857]" type="url" />
+                className={inputCls} type="url" />
             </div>
 
-            <textarea value={f.lyrics} onChange={(e) => setF({ ...f, lyrics: e.target.value })}
-              placeholder="Lyrics (optional) — members can read along while the song plays"
-              rows={6} className="w-full px-4 py-3 rounded-lg border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#E3A857] resize-y font-mono" />
+            <Field label="Lyrics" hint="Members can read along while the song plays.">
+              <textarea value={f.lyrics} onChange={(e) => setF({ ...f, lyrics: e.target.value })} rows={6} className={`${textareaCls} font-mono`} />
+            </Field>
 
             <div className="flex items-center justify-between gap-3">
-              <p className="text-xs text-[#23213A]/45">Songs are reviewed by a moderator before appearing in the Library.</p>
-              <button type="submit" disabled={submitting || uploadProgress !== null}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#23213A] text-[#FBF7EE] text-sm font-medium hover:bg-[#171B33] transition disabled:opacity-50">
+              <p className="text-xs text-ink/45">Songs are reviewed by a moderator before appearing in the Library.</p>
+              <button type="submit" disabled={submitting || uploadProgress !== null} className={btn('primary', 'px-5 py-2.5')}>
                 <Music className="w-4 h-4" /> {submitting ? 'Saving…' : editingId ? 'Save changes' : 'Upload song'}
               </button>
             </div>
           </form>
-        )}
+        </Card>
+      )}
 
-        {/* Controls: views, genres, search */}
-        <div className="flex flex-col sm:flex-row gap-3 mb-5">
-          <div className="flex gap-1.5 bg-white border border-[#23213A]/10 rounded-xl p-1.5 w-fit">
-            {VIEWS.map((v) => (
-              <button key={v.key} onClick={() => setView(v.key)}
-                className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
-                  view === v.key ? 'bg-[#23213A] text-[#FBF7EE]' : 'text-[#23213A]/60 hover:bg-[#23213A]/5'
-                }`}>
-                {v.label}
-              </button>
-            ))}
-          </div>
-          {view === 'library' && (
-            <div className="relative flex-1">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#23213A]/40" />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search by title or artist…"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#23213A]/15 bg-white text-sm focus:outline-none focus:border-[#E3A857]"
-              />
-            </div>
-          )}
-        </div>
-
-        {view === 'library' && (
-          <div className="flex flex-wrap gap-2 mb-6">
-            <button onClick={() => setGenre(null)}
-              className={`px-3 py-1.5 rounded-full text-xs font-medium transition ${
-                !genre ? 'bg-[#E3A857] text-[#171B33]' : 'bg-white text-[#23213A]/55 border border-[#23213A]/10 hover:border-[#E3A857]/50'
+      {/* Controls: views, genres, search */}
+      <div className="flex flex-col sm:flex-row gap-3 mb-5">
+        <div className="flex gap-1.5 bg-white border border-ink/10 rounded-xl p-1.5 w-fit">
+          {VIEWS.map((v) => (
+            <button key={v.key} onClick={() => setView(v.key)}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition ${
+                view === v.key ? 'bg-ink text-cream' : 'text-ink/60 hover:bg-ink/5'
               }`}>
-              All genres
+              {v.label}
             </button>
-            {GENRES.map((g) => (
-              <button key={g} onClick={() => setGenre(genre === g ? null : g)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium transition ${
-                  genre === g ? 'bg-[#E3A857] text-[#171B33]' : 'bg-white text-[#23213A]/55 border border-[#23213A]/10 hover:border-[#E3A857]/50'
-                }`}>
-                {g}
-              </button>
-            ))}
+          ))}
+        </div>
+        {view === 'library' && (
+          <div className="relative flex-1">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink/40" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by title or artist…"
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-ink/15 bg-white text-sm focus:outline-none focus:border-gold focus:ring-2 focus:ring-gold/20 transition"
+            />
           </div>
-        )}
-
-        {/* Grid */}
-        {view !== 'library' && !isAuthed ? (
-          <div className="bg-white p-8 rounded-2xl border border-[#23213A]/10 text-center">
-            <p className="text-[#23213A]/60 mb-4">Sign in to see your favorites and uploads.</p>
-            <button onClick={() => (window.location.href = '/')} className="px-6 py-2.5 rounded-lg bg-[#23213A] text-[#FBF7EE] text-sm font-medium">Log In</button>
-          </div>
-        ) : feedError ? (
-          <div className="bg-white p-6 rounded-2xl border border-[#23213A]/10 text-center">
-            <p className="text-[#23213A]/60 text-sm mb-3">{feedError}</p>
-            <button onClick={() => fetchSongs(1)} className="px-4 py-2 rounded-lg bg-[#23213A] text-[#FBF7EE] text-sm">Retry</button>
-          </div>
-        ) : loading && songs.length === 0 ? (
-          <div className="flex items-center justify-center h-48">
-            <div className="w-8 h-8 border-2 border-[#23213A]/20 border-t-[#23213A] rounded-full animate-spin" />
-          </div>
-        ) : songs.length === 0 ? (
-          <div className="bg-white p-8 md:p-12 rounded-2xl border border-[#23213A]/10 text-center">
-            <ListMusic className="w-12 h-12 text-[#23213A]/20 mx-auto mb-4" strokeWidth={1.5} />
-            <p className="text-[#23213A]/50">
-              {view === 'favorites' ? 'No favorites yet — tap the heart on any song.'
-                : view === 'mine' ? "You haven't uploaded any songs yet."
-                : 'No songs match — try another genre or search.'}
-            </p>
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-              {songs.map((s) => {
-                const isCurrent = player.current?.id === s.id;
-                return (
-                  <div key={s.id} className="bg-white rounded-2xl border border-[#23213A]/10 shadow-sm overflow-hidden group">
-                    <button onClick={() => setOpenSong(s)} className="block w-full text-left">
-                      <div className="aspect-square bg-gradient-to-br from-[#23213A] to-[#171B33] relative">
-                        {s.artwork_url ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={s.artwork_url} alt="" className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            <Music className="w-10 h-10 text-[#E3A857]/50" strokeWidth={1.25} />
-                          </div>
-                        )}
-                        {!s.is_approved && (
-                          <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 text-white text-[10px] font-medium">
-                            <Clock className="w-3 h-3" /> Pending review
-                          </span>
-                        )}
-                        <span
-                          onClick={(e) => { e.stopPropagation(); playFrom(s); }}
-                          className="absolute bottom-2 right-2 w-10 h-10 rounded-full bg-[#E3A857] flex items-center justify-center shadow-lg translate-y-1 opacity-90 group-hover:opacity-100 group-hover:translate-y-0 transition"
-                          role="button"
-                          aria-label={`Play ${s.title}`}
-                        >
-                          {isCurrent && player.isPlaying ? (
-                            <span className="flex items-end gap-0.5 h-4">
-                              <span className="w-1 h-3 bg-[#171B33] rounded-full animate-pulse" />
-                              <span className="w-1 h-4 bg-[#171B33] rounded-full animate-pulse [animation-delay:150ms]" />
-                              <span className="w-1 h-2 bg-[#171B33] rounded-full animate-pulse [animation-delay:300ms]" />
-                            </span>
-                          ) : (
-                            <Play className="w-4 h-4 text-[#171B33] ml-0.5" fill="currentColor" />
-                          )}
-                        </span>
-                      </div>
-                    </button>
-                    <div className="p-3">
-                      <p className="text-sm font-medium text-[#23213A] truncate">{s.title}</p>
-                      <p className="text-xs text-[#23213A]/50 truncate">{s.artist}</p>
-                      <div className="flex items-center justify-between mt-2">
-                        <span className="text-[10px] uppercase tracking-wide text-[#E3A857] font-semibold">{s.genre}{fmtDur(s) ? ` • ${fmtDur(s)}` : ''}</span>
-                        <button onClick={() => toggleFavorite(s)} aria-label="Favorite"
-                          className={`p-1.5 rounded-full transition ${s.is_favorite ? 'text-red-500' : 'text-[#23213A]/25 hover:text-red-400'}`}>
-                          <Heart className="w-4 h-4" fill={s.is_favorite ? 'currentColor' : 'none'} />
-                        </button>
-                      </div>
-                      {s.is_mine && (
-                        <div className="flex items-center justify-between mt-1 pt-2 border-t border-[#23213A]/5">
-                          <span className="text-[10px] text-[#23213A]/40">your upload • {s.play_count} plays</span>
-                          <div className="flex gap-0.5">
-                            <button onClick={() => startEdit(s)} className="p-1.5 rounded text-[#23213A]/40 hover:text-[#23213A]" aria-label="Edit song">
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button onClick={() => removeSong(s)} className="p-1.5 rounded text-[#23213A]/40 hover:text-red-600" aria-label="Delete song">
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            {view === 'library' && songs.length < total && (
-              <div className="text-center pt-6">
-                <button onClick={() => fetchSongs(page + 1, true)} disabled={loading}
-                  className="px-5 py-2.5 rounded-xl border border-[#23213A]/20 text-sm font-medium text-[#23213A] hover:bg-[#23213A]/5 transition disabled:opacity-50">
-                  {loading ? 'Loading…' : `Load more (${total - songs.length} remaining)`}
-                </button>
-              </div>
-            )}
-          </>
         )}
       </div>
+
+      {view === 'library' && (
+        <div className="flex flex-wrap gap-2 mb-6">
+          <Chip label="All genres" active={!genre} onClick={() => setGenre(null)} />
+          {GENRES.map((g) => <Chip key={g} label={g} active={genre === g} onClick={() => setGenre(genre === g ? null : g)} />)}
+        </div>
+      )}
+
+      {/* Grid */}
+      {view !== 'library' && !isAuthed ? (
+        <Card className="p-8 text-center">
+          <p className="text-ink/60 mb-4">Sign in to see your favorites and uploads.</p>
+          <button onClick={() => (window.location.href = '/')} className={btn('primary', 'px-6 py-2.5')}>Log In</button>
+        </Card>
+      ) : feedError ? (
+        <Card className="p-6 text-center">
+          <p className="text-ink/60 text-sm mb-3">{feedError}</p>
+          <button onClick={() => fetchSongs(1)} className={btn('primary', 'px-4 py-2')}>Retry</button>
+        </Card>
+      ) : loading && songs.length === 0 ? (
+        <div className="flex items-center justify-center h-48">
+          <div className="w-8 h-8 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
+        </div>
+      ) : songs.length === 0 ? (
+        <Card className="p-8 md:p-12 text-center">
+          <ListMusic className="w-12 h-12 text-ink/20 mx-auto mb-4" strokeWidth={1.5} />
+          <p className="text-ink/50">
+            {view === 'favorites' ? 'No favorites yet — tap the heart on any song.'
+              : view === 'mine' ? "You haven't uploaded any songs yet."
+              : 'No songs match — try another genre or search.'}
+          </p>
+        </Card>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+            {songs.map((s) => {
+              const isCurrent = player.current?.id === s.id;
+              return (
+                <div key={s.id} className="bg-white rounded-2xl border border-ink/8 shadow-sm overflow-hidden group">
+                  <button onClick={() => setOpenSong(s)} className="block w-full text-left">
+                    <div className="aspect-square bg-gradient-to-br from-ink to-night relative">
+                      {s.artwork_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={s.artwork_url} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center">
+                          <Music className="w-10 h-10 text-gold/50" strokeWidth={1.25} />
+                        </div>
+                      )}
+                      {!s.is_approved && (
+                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 text-white text-[10px] font-medium">
+                          <Clock className="w-3 h-3" /> Pending review
+                        </span>
+                      )}
+                      <span
+                        onClick={(e) => { e.stopPropagation(); playFrom(s); }}
+                        className="absolute bottom-2 right-2 w-10 h-10 rounded-full bg-gold flex items-center justify-center shadow-lg translate-y-1 opacity-90 group-hover:opacity-100 group-hover:translate-y-0 transition"
+                        role="button"
+                        aria-label={`Play ${s.title}`}
+                      >
+                        {isCurrent && player.isPlaying ? (
+                          <span className="flex items-end gap-0.5 h-4">
+                            <span className="w-1 h-3 bg-night rounded-full animate-pulse" />
+                            <span className="w-1 h-4 bg-night rounded-full animate-pulse [animation-delay:150ms]" />
+                            <span className="w-1 h-2 bg-night rounded-full animate-pulse [animation-delay:300ms]" />
+                          </span>
+                        ) : (
+                          <Play className="w-4 h-4 text-night ml-0.5" fill="currentColor" />
+                        )}
+                      </span>
+                    </div>
+                  </button>
+                  <div className="p-3">
+                    <p className="text-sm font-medium text-ink truncate">{s.title}</p>
+                    <p className="text-xs text-ink/50 truncate">{s.artist}</p>
+                    <div className="flex items-center justify-between mt-2">
+                      <span className="text-[10px] uppercase tracking-wide text-gold font-semibold">{s.genre}{fmtDur(s) ? ` • ${fmtDur(s)}` : ''}</span>
+                      <button onClick={() => toggleFavorite(s)} aria-label="Favorite"
+                        className={`p-1.5 rounded-full transition ${s.is_favorite ? 'text-red-500' : 'text-ink/25 hover:text-red-400'}`}>
+                        <Heart className="w-4 h-4" fill={s.is_favorite ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
+                    {s.is_mine && (
+                      <div className="flex items-center justify-between mt-1 pt-2 border-t border-ink/5">
+                        <span className="text-[10px] text-ink/40">your upload • {s.play_count} plays</span>
+                        <div className="flex gap-0.5">
+                          <button onClick={() => startEdit(s)} className="p-1.5 rounded text-ink/40 hover:text-ink" aria-label="Edit song">
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button onClick={() => removeSong(s)} className="p-1.5 rounded text-ink/40 hover:text-red-600" aria-label="Delete song">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {view === 'library' && songs.length < total && (
+            <div className="text-center pt-6">
+              <button onClick={() => fetchSongs(page + 1, true)} disabled={loading} className={btn('secondary', 'px-5 py-2.5')}>
+                {loading ? 'Loading…' : `Load more (${total - songs.length} remaining)`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Song modal: lyrics scroll while the persistent player keeps playing */}
       {openSong && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4" onClick={() => setOpenSong(null)}>
-          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[80vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start gap-3 p-4 md:p-5 border-b border-[#23213A]/10">
-              <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-[#23213A] to-[#171B33] flex items-center justify-center flex-shrink-0 overflow-hidden">
+          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start gap-3 p-4 md:p-5 border-b border-ink/8">
+              <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-ink to-night flex items-center justify-center flex-shrink-0 overflow-hidden">
                 {openSong.artwork_url ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={openSong.artwork_url} alt="" className="w-full h-full object-cover" />
                 ) : (
-                  <Music className="w-6 h-6 text-[#E3A857]/60" />
+                  <Music className="w-6 h-6 text-gold/60" />
                 )}
               </div>
               <div className="flex-1 min-w-0">
-                <h3 className="font-[family-name:var(--font-display)] text-lg text-[#23213A] truncate">{openSong.title}</h3>
-                <p className="text-sm text-[#23213A]/55 truncate">{openSong.artist}{openSong.album ? ` — ${openSong.album}` : ''}</p>
-                <p className="text-xs text-[#23213A]/40 mt-0.5">{openSong.genre} • {openSong.play_count} plays • shared by {openSong.uploader}</p>
+                <h3 className="font-display text-lg text-ink truncate">{openSong.title}</h3>
+                <p className="text-sm text-ink/55 truncate">{openSong.artist}{openSong.album ? ` — ${openSong.album}` : ''}</p>
+                <p className="text-xs text-ink/40 mt-0.5">{openSong.genre} • {openSong.play_count} plays • shared by {openSong.uploader}</p>
               </div>
-              <button onClick={() => setOpenSong(null)} className="p-1.5 rounded-lg text-[#23213A]/40 hover:bg-[#23213A]/5" aria-label="Close">
+              <button onClick={() => setOpenSong(null)} className="p-1.5 rounded-lg text-ink/40 hover:bg-ink/5" aria-label="Close">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex items-center gap-3 px-4 md:px-5 py-3 border-b border-[#23213A]/10">
-              <button onClick={() => playFrom(openSong)}
-                className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#E3A857] text-[#171B33] text-sm font-semibold hover:bg-[#E3A857]/85 transition">
+            <div className="flex items-center gap-3 px-4 md:px-5 py-3 border-b border-ink/8">
+              <button onClick={() => playFrom(openSong)} className={btn('gold', 'rounded-full px-4 py-2')}>
                 <Play className="w-4 h-4" fill="currentColor" />
                 {player.current?.id === openSong.id && player.isPlaying ? 'Playing' : 'Play'}
               </button>
               <button onClick={() => toggleFavorite(openSong)}
                 className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-sm font-medium transition ${
-                  openSong.is_favorite ? 'border-red-200 text-red-500 bg-red-50' : 'border-[#23213A]/15 text-[#23213A]/60 hover:border-red-200'
+                  openSong.is_favorite ? 'border-red-200 text-red-500 bg-red-50' : 'border-ink/15 text-ink/60 hover:border-red-200'
                 }`}>
                 <Heart className="w-4 h-4" fill={openSong.is_favorite ? 'currentColor' : 'none'} />
                 {openSong.is_favorite ? 'Favorited' : 'Favorite'}
@@ -498,16 +452,14 @@ export default function MusicPage() {
             </div>
             <div className="flex-1 overflow-y-auto p-4 md:p-5">
               {openSong.lyrics ? (
-                <pre className="font-[family-name:var(--font-body)] whitespace-pre-wrap text-[#23213A]/80 leading-relaxed text-sm md:text-base">
-                  {openSong.lyrics}
-                </pre>
+                <pre className="font-sans whitespace-pre-wrap text-ink/80 leading-relaxed text-sm md:text-base">{openSong.lyrics}</pre>
               ) : (
-                <p className="text-sm text-[#23213A]/45 text-center py-8">No lyrics shared for this song yet.</p>
+                <p className="text-sm text-ink/45 text-center py-8">No lyrics shared for this song yet.</p>
               )}
             </div>
           </div>
         </div>
       )}
-    </div>
+    </PageShell>
   );
 }

@@ -1,37 +1,41 @@
 'use client';
 
+import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { isAppRoute } from '@/lib/nav';
 
 export default function Footer() {
   const pathname = usePathname();
-  
-  // Hide footer on dashboard and admin pages to keep the app UI clean
-  if (
-    pathname === '/dashboard' || 
-    pathname === '/admin' || 
-    pathname?.startsWith('/admin/') || 
-    pathname?.startsWith('/dashboard/')
-  ) {
-    return null;
-  }
 
-  // Automatically gets the current year from the user's browser
-  const currentYear = new Date().getFullYear();
+  // Keep the app shell clean — the footer belongs to the marketing site only.
+  if (isAppRoute(pathname)) return null;
+
+  const year = new Date().getFullYear();
 
   return (
-    <footer className="border-t border-[#5A4A4A]/10 py-10 bg-[#F5EFE6]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 text-center">
-        
-        {/* Brand Name */}
-        <p className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-2">
-          Christ-Like
-        </p>
-        
-        {/* Copyright with Auto-updating Year */}
-        <p className="text-sm text-[#5A4A4A]/60">
-          © {currentYear} Christ-Like. Helping believers grow closer to Christ.
-        </p>
-        
+    <footer className="border-t border-ink/10 bg-cream">
+      <div className="max-w-7xl mx-auto px-6 py-12">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-8">
+          <div className="max-w-sm">
+            <p className="font-display text-xl text-ink">Christ-Like</p>
+            <p className="text-sm text-ink/55 mt-2 leading-relaxed">
+              A quiet place to read Scripture, listen to the Word, and grow in
+              prayer alongside a family of believers.
+            </p>
+          </div>
+
+          <nav className="flex flex-wrap gap-x-8 gap-y-3 text-sm font-medium">
+            <Link href="/about" prefetch={false} className="text-ink/60 hover:text-ink transition">About</Link>
+            <Link href="/features" prefetch={false} className="text-ink/60 hover:text-ink transition">Features</Link>
+            <Link href="/jesus" prefetch={false} className="text-ink/60 hover:text-ink transition">Who is Jesus?</Link>
+            <Link href="/contact" prefetch={false} className="text-ink/60 hover:text-ink transition">Contact</Link>
+          </nav>
+        </div>
+
+        <div className="mt-10 pt-6 border-t border-ink/10 flex flex-col sm:flex-row items-center justify-between gap-2">
+          <p className="text-xs text-ink/45">© {year} Christ-Like. All rights reserved.</p>
+          <p className="text-xs text-ink/45">Helping believers grow closer to Christ.</p>
+        </div>
       </div>
     </footer>
   );

@@ -501,39 +501,38 @@ export default function BibleReader() {
   };
 
   return (
-    <div className="flex bg-[#FBF7EE] min-h-screen">
+    <div className="flex bg-cream min-h-screen">
       <Sidebar />
-      <div className="flex-1 ml-0 md:ml-64 pt-20 md:pt-8 px-4 md:px-8 pb-8 max-w-4xl mx-auto w-full">
+      <div className="flex-1 ml-0 md:ml-64 pt-24 md:pt-12 px-4 sm:px-8 pb-24 max-w-4xl mx-auto w-full">
         <header className="mb-8">
-          <h1 className="font-[family-name:var(--font-display)] text-xl md:text-2xl text-[#23213A]">
-            Read the Bible
-          </h1>
-          <p className="text-[#23213A]/50 mt-1 text-sm md:text-base">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-gold-deep mb-1.5">Scripture</p>
+          <h1 className="font-display text-3xl md:text-4xl text-ink leading-tight">Read the Bible</h1>
+          <p className="text-ink/50 mt-2 text-sm md:text-base max-w-xl">
             Your pocket Bible — tap verses to highlight, listen to keep reading.
           </p>
         </header>
 
         {/* Book selector bar */}
-        <div className="bg-white p-4 rounded-xl border border-[#23213A]/10 mb-4 relative">
+        <div className="bg-white p-4 rounded-xl border border-ink/10 mb-4 relative">
           <button
             onClick={() => setShowBookPicker((s) => !s)}
-            className="flex items-center gap-2 text-[#23213A] font-medium"
+            className="flex items-center gap-2 text-ink font-medium"
           >
-            <BookOpen className="w-5 h-5 text-[#E3A857]" strokeWidth={1.5} />
+            <BookOpen className="w-5 h-5 text-gold" strokeWidth={1.5} />
             {selectedBook ? selectedBook.name : 'Choose a book'}
-            <ChevronDown className={`w-4 h-4 text-[#23213A]/40 transition-transform ${showBookPicker ? 'rotate-180' : ''}`} />
+            <ChevronDown className={`w-4 h-4 text-ink/40 transition-transform ${showBookPicker ? 'rotate-180' : ''}`} />
           </button>
 
           {showBookPicker && (
-            <div className="mt-4 pt-4 border-t border-[#23213A]/10 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 max-h-72 overflow-y-auto">
+            <div className="mt-4 pt-4 border-t border-ink/10 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 max-h-72 overflow-y-auto">
               {books.map((book) => (
                 <button
                   key={book.bookid}
                   onClick={() => pickBook(book.bookid)}
                   className={`px-3 py-2 rounded-lg text-sm text-left transition ${
                     book.bookid === selectedBookId
-                      ? 'bg-[#E3A857]/15 text-[#23213A] font-medium'
-                      : 'text-[#23213A]/70 hover:bg-[#23213A]/5'
+                      ? 'bg-gold/15 text-ink font-medium'
+                      : 'text-ink/70 hover:bg-ink/5'
                   }`}
                 >
                   {book.name}
@@ -545,23 +544,23 @@ export default function BibleReader() {
 
         {/* Chapter picker */}
         {selectedBook && (
-          <div className="bg-white p-4 rounded-xl border border-[#23213A]/10 mb-8">
+          <div className="bg-white p-4 rounded-xl border border-ink/10 mb-8">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-sm font-medium text-[#23213A]/70">
+              <span className="text-sm font-medium text-ink/70">
                 {selectedBook.name} — {chapter ? `Chapter ${chapter}` : 'choose a chapter'}
               </span>
               <div className="flex items-center gap-3">
                 {chapter !== null && (
                   <>
-                    <button onClick={() => stepChapter(-1)} className="p-1.5 rounded-lg hover:bg-[#23213A]/5" aria-label="Previous chapter">
-                      <SkipBack className="w-4 h-4 text-[#23213A]/60" />
+                    <button onClick={() => stepChapter(-1)} className="p-1.5 rounded-lg hover:bg-ink/5" aria-label="Previous chapter">
+                      <SkipBack className="w-4 h-4 text-ink/60" />
                     </button>
-                    <button onClick={() => stepChapter(1)} className="p-1.5 rounded-lg hover:bg-[#23213A]/5" aria-label="Next chapter">
-                      <SkipForward className="w-4 h-4 text-[#23213A]/60" />
+                    <button onClick={() => stepChapter(1)} className="p-1.5 rounded-lg hover:bg-ink/5" aria-label="Next chapter">
+                      <SkipForward className="w-4 h-4 text-ink/60" />
                     </button>
                     <button
                       onClick={() => setChapter(null)}
-                      className="text-xs text-[#E3A857] font-medium hover:underline"
+                      className="text-xs text-gold font-medium hover:underline"
                     >
                       Change chapter
                     </button>
@@ -576,7 +575,7 @@ export default function BibleReader() {
                   <button
                     key={num}
                     onClick={() => pickChapter(num)}
-                    className="aspect-square rounded-lg text-sm font-medium text-[#23213A]/70 bg-[#FBF7EE] hover:bg-[#E3A857]/15 hover:text-[#23213A] transition"
+                    className="aspect-square rounded-lg text-sm font-medium text-ink/70 bg-cream hover:bg-gold/15 hover:text-ink transition"
                   >
                     {num}
                   </button>
@@ -588,14 +587,14 @@ export default function BibleReader() {
 
         {/* Audio Player Controls */}
         {verses.length > 0 && (
-          <div className="bg-white p-4 rounded-xl border border-[#23213A]/10 mb-6 shadow-sm">
+          <div className="bg-white p-4 rounded-xl border border-ink/10 mb-6 shadow-sm">
             {/* mode toggle */}
             <div className="flex items-center gap-2 mb-4">
-              <div className="inline-flex rounded-full bg-[#23213A]/5 p-1">
+              <div className="inline-flex rounded-full bg-ink/5 p-1">
                 <button
                   onClick={() => { stopAllAudio(); setMode('narrator'); }}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
-                    mode === 'narrator' ? 'bg-[#23213A] text-[#FBF7EE]' : 'text-[#23213A]/60'
+                    mode === 'narrator' ? 'bg-ink text-cream' : 'text-ink/60'
                   }`}
                 >
                   <Headphones className="w-3.5 h-3.5" /> Narrator (KJV)
@@ -603,76 +602,76 @@ export default function BibleReader() {
                 <button
                   onClick={() => { stopAllAudio(); setMode('tts'); }}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
-                    mode === 'tts' ? 'bg-[#23213A] text-[#FBF7EE]' : 'text-[#23213A]/60'
+                    mode === 'tts' ? 'bg-ink text-cream' : 'text-ink/60'
                   }`}
                 >
                   <Volume2 className="w-3.5 h-3.5" /> Speech (BSB)
                 </button>
               </div>
               {sleepMin !== null && (
-                <span className="ml-auto inline-flex items-center gap-1 text-xs text-[#E3A857] font-medium">
+                <span className="ml-auto inline-flex items-center gap-1 text-xs text-gold font-medium">
                   <Moon className="w-3.5 h-3.5" /> {sleepMin} min
                 </span>
               )}
               <button
                 onClick={() => setShowSettings((s) => !s)}
-                className={`${sleepMin === null ? 'ml-auto' : ''} p-2 rounded-lg hover:bg-[#23213A]/5 transition`}
+                className={`${sleepMin === null ? 'ml-auto' : ''} p-2 rounded-lg hover:bg-ink/5 transition`}
                 aria-label="Playback settings"
               >
-                <Settings2 className="w-5 h-5 text-[#23213A]" />
+                <Settings2 className="w-5 h-5 text-ink" />
               </button>
             </div>
 
             <div className="flex items-center gap-3 md:gap-4 flex-wrap">
               <button
                 onClick={handlePlayPause}
-                className="w-12 h-12 rounded-full bg-[#E3A857] flex items-center justify-center hover:bg-[#E3A857]/90 transition flex-shrink-0"
+                className="w-12 h-12 rounded-full bg-gold flex items-center justify-center hover:bg-gold/90 transition flex-shrink-0"
                 aria-label={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? (
-                  <Pause className="w-5 h-5 text-[#171B33]" fill="currentColor" />
+                  <Pause className="w-5 h-5 text-night" fill="currentColor" />
                 ) : (
-                  <Play className="w-5 h-5 text-[#171B33] ml-1" fill="currentColor" />
+                  <Play className="w-5 h-5 text-night ml-1" fill="currentColor" />
                 )}
               </button>
               <button
                 onClick={handleStop}
-                className="w-10 h-10 rounded-full bg-[#23213A]/10 flex items-center justify-center hover:bg-[#23213A]/20 transition flex-shrink-0"
+                className="w-10 h-10 rounded-full bg-ink/10 flex items-center justify-center hover:bg-ink/20 transition flex-shrink-0"
                 aria-label="Stop"
               >
-                <Square className="w-4 h-4 text-[#23213A]" fill="currentColor" />
+                <Square className="w-4 h-4 text-ink" fill="currentColor" />
               </button>
               <button
                 onClick={() => stepChapter(-1)}
-                className="w-10 h-10 rounded-full bg-[#23213A]/10 flex items-center justify-center hover:bg-[#23213A]/20 transition flex-shrink-0"
+                className="w-10 h-10 rounded-full bg-ink/10 flex items-center justify-center hover:bg-ink/20 transition flex-shrink-0"
                 aria-label="Previous chapter"
               >
-                <SkipBack className="w-4 h-4 text-[#23213A]" />
+                <SkipBack className="w-4 h-4 text-ink" />
               </button>
               <button
                 onClick={() => stepChapter(1)}
-                className="w-10 h-10 rounded-full bg-[#23213A]/10 flex items-center justify-center hover:bg-[#23213A]/20 transition flex-shrink-0"
+                className="w-10 h-10 rounded-full bg-ink/10 flex items-center justify-center hover:bg-ink/20 transition flex-shrink-0"
                 aria-label="Next chapter"
               >
-                <SkipForward className="w-4 h-4 text-[#23213A]" />
+                <SkipForward className="w-4 h-4 text-ink" />
               </button>
 
               {mode === 'narrator' ? (
                 <div className="flex items-center gap-2 flex-1 min-w-[160px]">
-                  <span className="text-xs text-[#23213A]/50 tabular-nums w-10">{fmt(audioTime)}</span>
+                  <span className="text-xs text-ink/50 tabular-nums w-10">{fmt(audioTime)}</span>
                   <input
                     type="range"
                     min={0}
                     max={audioDuration || 1}
                     value={audioTime}
                     onChange={(e) => handleSeek(Number(e.target.value))}
-                    className="flex-1 h-1 accent-[#E3A857]"
+                    className="flex-1 h-1 accent-gold"
                     aria-label="Seek"
                   />
-                  <span className="text-xs text-[#23213A]/50 tabular-nums w-10">{fmt(audioDuration)}</span>
+                  <span className="text-xs text-ink/50 tabular-nums w-10">{fmt(audioDuration)}</span>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 text-xs md:text-sm text-[#23213A]/60">
+                <div className="flex items-center gap-2 text-xs md:text-sm text-ink/60">
                   <Volume2 className="w-4 h-4" />
                   <span>Verse {currentVerseIndex + 1} of {verses.length}</span>
                 </div>
@@ -680,9 +679,9 @@ export default function BibleReader() {
             </div>
 
             {showSettings && (
-              <div className="mt-4 pt-4 border-t border-[#23213A]/10 space-y-4">
+              <div className="mt-4 pt-4 border-t border-ink/10 space-y-4">
                 <div>
-                  <label className="text-xs font-medium text-[#23213A]/70 mb-2 block">
+                  <label className="text-xs font-medium text-ink/70 mb-2 block">
                     Playback Speed: {speechRate}x
                   </label>
                   <div className="flex flex-wrap gap-2">
@@ -692,8 +691,8 @@ export default function BibleReader() {
                         onClick={() => handleRateChange(rate)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
                           speechRate === rate
-                            ? 'bg-[#E3A857] text-[#171B33]'
-                            : 'bg-[#23213A]/10 text-[#23213A]/70 hover:bg-[#23213A]/20'
+                            ? 'bg-gold text-night'
+                            : 'bg-ink/10 text-ink/70 hover:bg-ink/20'
                         }`}
                       >
                         {rate}x
@@ -703,7 +702,7 @@ export default function BibleReader() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-medium text-[#23213A]/70 mb-2 block">Sleep timer</label>
+                  <label className="text-xs font-medium text-ink/70 mb-2 block">Sleep timer</label>
                   <div className="flex flex-wrap gap-2">
                     {[5, 10, 15, 30, 45, 60].map((min) => (
                       <button
@@ -711,8 +710,8 @@ export default function BibleReader() {
                         onClick={() => setSleep(sleepMin === min ? null : min)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
                           sleepMin === min
-                            ? 'bg-[#23213A] text-[#FBF7EE]'
-                            : 'bg-[#23213A]/10 text-[#23213A]/70 hover:bg-[#23213A]/20'
+                            ? 'bg-ink text-cream'
+                            : 'bg-ink/10 text-ink/70 hover:bg-ink/20'
                         }`}
                       >
                         {min} min
@@ -728,14 +727,14 @@ export default function BibleReader() {
 
                 {mode === 'tts' && (
                   <div>
-                    <label className="text-xs font-medium text-[#23213A]/70 mb-2 block">Voice</label>
+                    <label className="text-xs font-medium text-ink/70 mb-2 block">Voice</label>
                     <select
                       value={selectedVoice?.name || ''}
                       onChange={(e) => {
                         const voice = voices.find((v) => v.name === e.target.value);
                         setSelectedVoice(voice || null);
                       }}
-                      className="w-full px-3 py-2 rounded-lg border border-[#23213A]/15 text-sm"
+                      className="w-full px-3 py-2 rounded-lg border border-ink/15 text-sm"
                     >
                       {voices.map((voice) => (
                         <option key={voice.name} value={voice.name}>
@@ -751,19 +750,19 @@ export default function BibleReader() {
         )}
 
         {/* Reading Area */}
-        <div className="bg-white p-5 md:p-12 rounded-xl border border-[#23213A]/10 min-h-[60vh] relative">
+        <div className="bg-white p-5 md:p-12 rounded-xl border border-ink/10 min-h-[60vh] relative">
           {loading ? (
             <div className="flex items-center justify-center h-64">
-              <div className="w-8 h-8 border-2 border-[#23213A]/20 border-t-[#23213A] rounded-full animate-spin" />
+              <div className="w-8 h-8 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
             </div>
           ) : error ? (
-            <p className="text-center text-[#23213A]/50">{error}</p>
+            <p className="text-center text-ink/50">{error}</p>
           ) : verses.length > 0 ? (
             <div>
-              <h2 className="font-[family-name:var(--font-display)] text-lg md:text-xl text-[#23213A] mb-6 border-b border-[#23213A]/10 pb-4">
+              <h2 className="font-display text-lg md:text-xl text-ink mb-6 border-b border-ink/10 pb-4">
                 {selectedBook?.name} {chapter}
                 {selStart !== null && (
-                  <span className="ml-3 text-xs font-sans font-medium text-[#E3A857] align-middle">
+                  <span className="ml-3 text-xs font-sans font-medium text-gold align-middle">
                     highlighting — tap another verse to extend
                   </span>
                 )}
@@ -779,14 +778,14 @@ export default function BibleReader() {
                       onClick={() => tapVerse(verse.verse)}
                       className={`font-serif text-base md:text-lg leading-relaxed rounded-md px-1.5 py-1 cursor-pointer transition-colors ${
                         isTTSActive || inSelection(verse.verse)
-                          ? 'ring-2 ring-[#E3A857]/70'
+                          ? 'ring-2 ring-gold/70'
                           : ''
                       }`}
                       style={hl ? { backgroundColor: MARKER[hl.color] || MARKER.yellow } : undefined}
                     >
-                      <span className="text-[#E3A857] font-sans text-sm font-bold mr-2 align-super">
+                      <span className="text-gold font-sans text-sm font-bold mr-2 align-super">
                         {verse.verse}
-                        {hl && hl.note ? <StickyNote className="inline-block w-3 h-3 ml-1 text-[#23213A]/40" /> : null}
+                        {hl && hl.note ? <StickyNote className="inline-block w-3 h-3 ml-1 text-ink/40" /> : null}
                       </span>
                       {cleanVerseText(verse.text)}
                     </p>
@@ -795,14 +794,14 @@ export default function BibleReader() {
               </div>
             </div>
           ) : (
-            <p className="text-center text-[#23213A]/50">
+            <p className="text-center text-ink/50">
               {selectedBook ? 'Choose a chapter above to begin reading.' : 'Choose a book to begin reading.'}
             </p>
           )}
 
           {/* Highlight toolbar */}
           {selStart !== null && verses.length > 0 && (
-            <div className="sticky bottom-2 mt-6 mx-auto w-fit max-w-full bg-[#23213A] text-[#FBF7EE] rounded-2xl shadow-xl px-4 py-3 space-y-2.5 z-30">
+            <div className="sticky bottom-2 mt-6 mx-auto w-fit max-w-full bg-ink text-cream rounded-2xl shadow-xl px-4 py-3 space-y-2.5 z-30">
               <div className="flex items-center justify-center gap-2.5">
                 {Object.entries(MARKER).map(([key, color]) => (
                   <button
@@ -816,14 +815,14 @@ export default function BibleReader() {
                 ))}
               </div>
               <div className="flex items-center justify-center gap-2 text-xs">
-                <span className="text-[#FBF7EE]/60">
+                <span className="text-cream/60">
                   vv. {selStart}{selEnd !== selStart ? `–${selEnd}` : ''}
                 </span>
                 {editTargetId && (
                   <>
                     <button
                       onClick={() => setNoteOpen((v) => !v)}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FBF7EE]/10 hover:bg-[#FBF7EE]/20"
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-cream/10 hover:bg-cream/20"
                     >
                       <StickyNote className="w-3.5 h-3.5" /> Note
                     </button>
@@ -837,7 +836,7 @@ export default function BibleReader() {
                 )}
                 <button
                   onClick={clearSelection}
-                  className="px-2.5 py-1 rounded-full hover:bg-[#FBF7EE]/10 text-[#FBF7EE]/70"
+                  className="px-2.5 py-1 rounded-full hover:bg-cream/10 text-cream/70"
                 >
                   Cancel
                 </button>
@@ -848,9 +847,9 @@ export default function BibleReader() {
                     value={noteText}
                     onChange={(e) => setNoteText(e.target.value)}
                     placeholder="Add a note…"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[#FBF7EE]/10 text-sm placeholder:text-[#FBF7EE]/40 outline-none focus:ring-1 focus:ring-[#E3A857]"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-cream/10 text-sm placeholder:text-cream/40 outline-none focus:ring-1 focus:ring-gold"
                   />
-                  <button onClick={saveNote} className="px-3 py-1.5 rounded-lg bg-[#E3A857] text-[#171B33] text-xs font-semibold">
+                  <button onClick={saveNote} className="px-3 py-1.5 rounded-lg bg-gold text-night text-xs font-semibold">
                     Save
                   </button>
                 </div>
@@ -883,7 +882,7 @@ export default function BibleReader() {
         />
 
         {toast && (
-          <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 bg-[#23213A] text-[#FBF7EE] text-sm px-4 py-2.5 rounded-xl shadow-lg max-w-[90vw]">
+          <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 bg-ink text-cream text-sm px-4 py-2.5 rounded-xl shadow-lg max-w-[90vw]">
             {toast}
           </div>
         )}

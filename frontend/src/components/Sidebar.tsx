@@ -39,7 +39,7 @@ export default function Sidebar() {
         <Link
           href="/?view=home"
           prefetch={false}
-          className="font-[family-name:var(--font-display)] text-lg text-[#FBF7EE] tracking-wide"
+          className="font-display text-lg text-[#FBF7EE] tracking-wide"
         >
           CHRIST-LIKE
         </Link>
@@ -70,7 +70,7 @@ export default function Sidebar() {
           <Link
             href="/?view=home"
             prefetch={false}
-            className="font-[family-name:var(--font-display)] text-xl text-[#FBF7EE] tracking-wide hover:text-[#E3A857] transition"
+            className="font-display text-xl text-[#FBF7EE] tracking-wide hover:text-[#E3A857] transition"
           >
             CHRIST-LIKE
           </Link>

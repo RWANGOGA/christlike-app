@@ -2,14 +2,30 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import Sidebar from '@/components/Sidebar';
-import { Sunrise, Mic, ShieldAlert, Video, Lightbulb, Heart, Users, Sparkles, Music, Upload, Link2, CheckCircle2, XCircle, Clock } from 'lucide-react';
 import { API_URL } from '@/lib/api';
+import { PageShell, PageHeader, Card, Field, inputCls, textareaCls, btn, Badge, Alert, StatTile } from '@/components/ui';
+import {
+  Sunrise, Mic, Video, Lightbulb, Heart, Users, Sparkles, Music as MusicIcon,
+  Upload, Link2, Clock, Trash2, Eye, UserCog,
+} from 'lucide-react';
+
+type TabKey = 'devotions' | 'series' | 'sermons' | 'facts' | 'prayers' | 'testimonies' | 'music' | 'users';
+
+const TABS: { key: TabKey; label: string; icon: React.ElementType }[] = [
+  { key: 'devotions', label: 'Devotions', icon: Sunrise },
+  { key: 'series', label: 'Series', icon: Mic },
+  { key: 'sermons', label: 'Sermons', icon: Video },
+  { key: 'facts', label: 'Facts', icon: Lightbulb },
+  { key: 'prayers', label: 'Prayers', icon: Heart },
+  { key: 'testimonies', label: 'Testimonies', icon: Sparkles },
+  { key: 'music', label: 'Music', icon: MusicIcon },
+  { key: 'users', label: 'Users', icon: Users },
+];
 
 export default function AdminDashboard() {
   const [checking, setChecking] = useState(true);
   const [allowed, setAllowed] = useState(false);
-  const [tab, setTab] = useState<'devotions' | 'series' | 'sermons' | 'facts' | 'prayers' | 'testimonies' | 'music' | 'users'>('devotions');
+  const [tab, setTab] = useState<TabKey>('devotions');
   const router = useRouter();
 
   const [devotions, setDevotions] = useState<any[]>([]);
@@ -28,12 +44,11 @@ export default function AdminDashboard() {
   const [sermonUploadProgress, setSermonUploadProgress] = useState<number | null>(null);
   const [cloudReady, setCloudReady] = useState(false);
   const [factForm, setFactForm] = useState({ title: '', category: '', content: '', bible_reference: '', difficulty_level: 'Beginner' });
-  
+
   const [selectedSeriesId, setSelectedSeriesId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState('');
 
-  // 1. Check Admin Status & Load Data
   useEffect(() => {
     const check = async () => {
       try {
@@ -41,10 +56,10 @@ export default function AdminDashboard() {
         if (!user.is_admin) { router.replace('/dashboard'); return; }
         setAllowed(true);
         loadData();
-      } catch { 
-        router.replace('/'); 
-      } finally { 
-        setChecking(false); 
+      } catch {
+        router.replace('/');
+      } finally {
+        setChecking(false);
       }
     };
     check();
@@ -52,9 +67,9 @@ export default function AdminDashboard() {
       .then((r) => (r.ok ? r.json() : { configured: false }))
       .then((d: { configured: boolean }) => setCloudReady(d.configured))
       .catch(() => setCloudReady(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
-  // 2. Load All Data (FIXED ENDPOINTS)
   const loadData = async () => {
     try {
       const [devs, ser, factsData, prayersData, testimoniesData, songsData, usersData] = await Promise.all([
@@ -64,7 +79,7 @@ export default function AdminDashboard() {
         api.get('/api/admin/prayer-requests').catch(() => ({ items: [] })),
         api.get('/api/admin/testimonies?page_size=100').catch(() => ({ items: [] })),
         api.get('/api/admin/songs?page_size=100').catch(() => ({ items: [] })),
-        api.get('/api/admin/users').catch(() => ({ users: [], total_count: 0 }))
+        api.get('/api/admin/users').catch(() => ({ users: [], total_count: 0 })),
       ]);
       setDevotions(devs?.items || []);
       setSeries(ser?.items || []);
@@ -75,54 +90,47 @@ export default function AdminDashboard() {
       setUsers(usersData?.users || []);
       setUserCount(usersData?.total_count || 0);
     } catch (err) {
-      console.error("Failed to load admin data", err);
+      console.error('Failed to load admin data', err);
     }
   };
 
-  // 3. Submit Handlers (FIXED ENDPOINTS)
   const submitDevotion = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true); setMessage('');
+    e.preventDefault(); setSubmitting(true); setMessage('');
     try {
       await api.post('/api/admin/devotions', devForm);
-      setMessage('Devotion created successfully!');
+      setMessage('Devotion created successfully.');
       setDevForm({ title: '', date: '', bible_reference: '', content: '', author: '', is_published: true });
       loadData();
-    } catch { setMessage('Failed to create devotion.'); } 
+    } catch { setMessage('Failed to create devotion.'); }
     finally { setSubmitting(false); }
   };
 
   const submitSeries = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true); setMessage('');
+    e.preventDefault(); setSubmitting(true); setMessage('');
     try {
       await api.post('/api/admin/sermon-series', seriesForm);
-      setMessage('Series created successfully!');
+      setMessage('Series created successfully.');
       setSeriesForm({ title: '', description: '', speaker_name: '', thumbnail_url: '' });
       loadData();
-    } catch { setMessage('Failed to create series.'); } 
+    } catch { setMessage('Failed to create series.'); }
     finally { setSubmitting(false); }
   };
 
   const submitSermon = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (sermonMediaMode === 'link' && !sermonForm.video_url.trim()) {
-      setMessage('Paste a video URL or switch to "Upload file".');
-      return;
-    }
+    if (sermonMediaMode === 'link' && !sermonForm.video_url.trim()) { setMessage('Paste a video URL or switch to “Upload file”.'); return; }
     setSubmitting(true); setMessage('');
-    const targetSeriesId = selectedSeriesId || 1; // Defaults to 1 if not specified
+    const targetSeriesId = selectedSeriesId || 1;
     try {
-      // Backend requires series_id in the URL path; admin uploads auto-approve
       await api.post(`/api/admin/sermon-series/${targetSeriesId}/sermons`, {
         ...sermonForm,
         video_source: sermonMediaMode === 'upload' ? 'cloudinary' : 'url',
       });
-      setMessage('Sermon created successfully!');
+      setMessage('Sermon created successfully.');
       setSermonForm({ title: '', description: '', speaker_name: '', video_url: '', bible_passage: '', video_source: 'url', video_public_id: null, duration_seconds: null });
       setSermonMediaMode('link');
       loadData();
-    } catch { setMessage('Failed to create sermon. Ensure Series ID is correct.'); } 
+    } catch { setMessage('Failed to create sermon. Ensure Series ID is correct.'); }
     finally { setSubmitting(false); }
   };
 
@@ -132,9 +140,7 @@ export default function AdminDashboard() {
     try {
       const res = await api.uploadWithProgress('/api/media/upload?kind=video', file, (pct) => setSermonUploadProgress(pct));
       setSermonForm((prev) => ({
-        ...prev,
-        video_url: res.secure_url,
-        video_public_id: res.public_id,
+        ...prev, video_url: res.secure_url, video_public_id: res.public_id,
         duration_seconds: typeof res.duration === 'number' ? Math.round(res.duration) : null,
       }));
       setSermonUploadProgress(null);
@@ -161,356 +167,307 @@ export default function AdminDashboard() {
 
   const adminDeleteTestimony = async (id: number) => {
     if (!confirm('Delete this testimony permanently?')) return;
-    try {
-      await api.del(`/api/testimonies/${id}`);
-      setTestimonies((prev) => prev.filter((t) => t.id !== id));
-    } catch { setMessage('Delete failed.'); }
+    try { await api.del(`/api/testimonies/${id}`); setTestimonies((prev) => prev.filter((t) => t.id !== id)); }
+    catch { setMessage('Delete failed.'); }
   };
 
   const adminDeleteSong = async (id: number) => {
     if (!confirm('Delete this song permanently?')) return;
-    try {
-      await api.del(`/api/music/${id}`);
-      setSongs((prev) => prev.filter((s) => s.id !== id));
-    } catch { setMessage('Delete failed.'); }
+    try { await api.del(`/api/music/${id}`); setSongs((prev) => prev.filter((s) => s.id !== id)); }
+    catch { setMessage('Delete failed.'); }
   };
 
   const submitFact = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitting(true); setMessage('');
+    e.preventDefault(); setSubmitting(true); setMessage('');
     try {
       await api.post('/api/admin/facts', factForm);
-      setMessage('Fact created successfully!');
+      setMessage('Fact created successfully.');
       setFactForm({ title: '', category: '', content: '', bible_reference: '', difficulty_level: 'Beginner' });
       loadData();
-    } catch { setMessage('Failed to create fact.'); } 
+    } catch { setMessage('Failed to create fact.'); }
     finally { setSubmitting(false); }
   };
 
-  // 4. Impersonation (NOW FULLY WORKING & TYPE-SAFE)
   const handleImpersonate = async (userId: number) => {
     try {
-      // Added {} as the second argument to satisfy the api.post type signature
       const res = await api.post(`/api/admin/impersonate/${userId}`, {});
-      
-      // Save the new token and redirect to dashboard as that user
       localStorage.setItem('token', res.access_token);
       router.push('/dashboard');
-    } catch {
-      setMessage('Failed to impersonate user.');
-    }
+    } catch { setMessage('Failed to impersonate user.'); }
   };
 
   if (checking) return (
-    <div className="flex items-center justify-center min-h-screen bg-[#FBF7EE]">
-      <div className="w-8 h-8 border-2 border-[#23213A]/20 border-t-[#23213A] rounded-full animate-spin" />
+    <div className="flex items-center justify-center min-h-screen bg-parchment">
+      <div className="w-8 h-8 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
     </div>
   );
-
   if (!allowed) return null;
 
+  const pendingTestimonies = testimonies.filter((x) => !x.is_approved).length;
+  const pendingSongs = songs.filter((x) => !x.is_approved).length;
+  const tabCount = (k: TabKey) =>
+    k === 'users' ? userCount
+    : k === 'testimonies' ? pendingTestimonies
+    : k === 'music' ? pendingSongs
+    : undefined;
+
   return (
-    <div className="flex bg-[#FBF7EE] min-h-screen">
-      {/* Sidebar owns its own mobile drawer + hamburger; wrapping it in a
-          second drawer here rendered two overlapping sidebars on phones. */}
-      <Sidebar />
+    <PageShell width="xl">
+      <PageHeader eyebrow="Administration" title="Content & Community" subtitle="Publish content, moderate the community, and manage accounts." />
 
-      {/* Main Content */}
-      <div className="flex-1 min-w-0 ml-0 md:ml-64 transition-all duration-300">
-        <div className="p-4 pt-20 md:p-8 md:pt-8 max-w-5xl mx-auto">
-          {/* Desktop Header */}
-          <header className="hidden md:flex items-center gap-3 mb-8">
-            <ShieldAlert className="w-6 h-6 text-[#E3A857]" strokeWidth={1.5} />
-            <div>
-              <h1 className="font-[family-name:var(--font-display)] text-3xl text-[#23213A]">Admin Dashboard</h1>
-              <p className="text-[#23213A]/50">Manage content and community.</p>
-            </div>
-          </header>
-
-          {/* Mobile header (title only; navigation lives in the Sidebar top bar) */}
-          <header className="flex md:hidden items-center gap-2 mb-4">
-            <ShieldAlert className="w-5 h-5 text-[#E3A857]" strokeWidth={1.5} />
-            <h1 className="font-[family-name:var(--font-display)] text-xl text-[#23213A]">Admin Dashboard</h1>
-          </header>
-
-          {/* Tabs */}
-          <div className="flex gap-2 mb-8 border-b border-[#23213A]/10 overflow-x-auto pb-2 -mx-1 px-1 snap-x snap-mandatory scrollbar-hide">
-            {(['devotions', 'series', 'sermons', 'facts', 'prayers', 'testimonies', 'music', 'users'] as const).map((t) => (
-              <button 
-                key={t}
-                onClick={() => setTab(t)} 
-                className={`flex items-center gap-2 px-5 py-3 text-sm font-medium border-b-2 transition whitespace-nowrap snap-start capitalize ${tab === t ? 'border-[#E3A857] text-[#23213A]' : 'border-transparent text-[#23213A]/60'}`}
-              >
-                {t === 'devotions' && <Sunrise className="w-4 h-4" />}
-                {t === 'series' && <Mic className="w-4 h-4" />}
-                {t === 'sermons' && <Video className="w-4 h-4" />}
-                {t === 'facts' && <Lightbulb className="w-4 h-4" />}
-                {t === 'prayers' && <Heart className="w-4 h-4" />}
-                {t === 'testimonies' && <Sparkles className="w-4 h-4" />}
-                {t === 'music' && <Music className="w-4 h-4" />}
-                {t === 'users' && <Users className="w-4 h-4" />}
-                {t} {(t === 'users' && `(${userCount})`) || (t === 'testimonies' && `(${testimonies.filter((x) => !x.is_approved).length})`) || (t === 'music' && `(${songs.filter((x) => !x.is_approved).length})`)}
-              </button>
-            ))}
-          </div>
-
-          {message && (
-            <p className="text-sm text-[#23213A]/70 bg-[#E3A857]/10 border border-[#E3A857]/20 rounded-xl px-4 py-3 mb-6">
-              {message}
-            </p>
-          )}
-
-          {/* DEVOTIONS TAB */}
-          {tab === 'devotions' && (
-            <>
-              <form onSubmit={submitDevotion} className="bg-white p-5 md:p-6 rounded-2xl border border-[#23213A]/10 mb-8 space-y-5">
-                <h2 className="font-[family-name:var(--font-display)] text-xl text-[#23213A]">New Devotion</h2>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <input required placeholder="Title" value={devForm.title} onChange={(e) => setDevForm({ ...devForm, title: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                  <input required type="date" value={devForm.date} onChange={(e) => setDevForm({ ...devForm, date: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                  <input required placeholder="Bible reference" value={devForm.bible_reference} onChange={(e) => setDevForm({ ...devForm, bible_reference: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm md:col-span-2" />
-                  <input required placeholder="Author" value={devForm.author} onChange={(e) => setDevForm({ ...devForm, author: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                </div>
-                <textarea required placeholder="Content" value={devForm.content} onChange={(e) => setDevForm({ ...devForm, content: e.target.value })} rows={6} className="w-full px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <button type="submit" disabled={submitting} className="w-full md:w-auto px-8 py-3 rounded-xl bg-[#23213A] text-[#FBF7EE] font-medium disabled:opacity-50">
-                  {submitting ? 'Publishing…' : 'Create Devotion'}
-                </button>
-              </form>
-              <div className="bg-white rounded-2xl border border-[#23213A]/10 overflow-hidden">
-                {devotions.map((d: any) => (
-                  <div key={d.id} className="p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#23213A]/5 last:border-0 gap-3">
-                    <div>
-                      <p className="font-medium text-[#23213A]">{d.title}</p>
-                      <p className="text-sm text-[#23213A]/50">{d.bible_reference}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-
-          {/* SERIES TAB */}
-          {tab === 'series' && (
-            <form onSubmit={submitSeries} className="bg-white p-5 md:p-6 rounded-2xl border border-[#23213A]/10 space-y-5">
-              <h2 className="font-[family-name:var(--font-display)] text-xl text-[#23213A]">New Series</h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <input required placeholder="Title" value={seriesForm.title} onChange={(e) => setSeriesForm({ ...seriesForm, title: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <input required placeholder="Speaker Name" value={seriesForm.speaker_name} onChange={(e) => setSeriesForm({ ...seriesForm, speaker_name: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <input required placeholder="Thumbnail URL" value={seriesForm.thumbnail_url} onChange={(e) => setSeriesForm({ ...seriesForm, thumbnail_url: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm md:col-span-2" />
-              </div>
-              <textarea required placeholder="Description" value={seriesForm.description} onChange={(e) => setSeriesForm({ ...seriesForm, description: e.target.value })} rows={4} className="w-full px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-              <button type="submit" disabled={submitting} className="w-full md:w-auto px-8 py-3 rounded-xl bg-[#23213A] text-[#FBF7EE] font-medium disabled:opacity-50">
-                {submitting ? 'Publishing…' : 'Create Series'}
-              </button>
-            </form>
-          )}
-
-          {/* SERMONS TAB */}
-          {tab === 'sermons' && (
-            <form onSubmit={submitSermon} className="bg-white p-5 md:p-6 rounded-2xl border border-[#23213A]/10 space-y-5">
-              <h2 className="font-[family-name:var(--font-display)] text-xl text-[#23213A]">New Sermon</h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Added Series ID input so backend knows where to attach the sermon */}
-                <input 
-                  required 
-                  type="number" 
-                  placeholder="Series ID (e.g., 1)" 
-                  value={selectedSeriesId || ''} 
-                  onChange={(e) => setSelectedSeriesId(parseInt(e.target.value))} 
-                  className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" 
-                />
-                <input required placeholder="Title" value={sermonForm.title} onChange={(e) => setSermonForm({ ...sermonForm, title: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <input required placeholder="Speaker Name" value={sermonForm.speaker_name} onChange={(e) => setSermonForm({ ...sermonForm, speaker_name: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <input required placeholder="Bible Passage" value={sermonForm.bible_passage} onChange={(e) => setSermonForm({ ...sermonForm, bible_passage: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm md:col-span-2" />
-              </div>
-
-              {/* Video source: upload to Cloudinary or paste a link */}
-              <div className="border border-[#23213A]/10 rounded-xl p-4 space-y-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-sm font-medium text-[#23213A]/75">Sermon video *</span>
-                  <button type="button" onClick={() => setSermonMediaMode('link')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${sermonMediaMode === 'link' ? 'bg-[#23213A] text-[#FBF7EE]' : 'bg-[#23213A]/5 text-[#23213A]/60'}`}>
-                    <Link2 className="w-3.5 h-3.5" /> Paste link
-                  </button>
-                  {cloudReady && (
-                    <button type="button" onClick={() => setSermonMediaMode('upload')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${sermonMediaMode === 'upload' ? 'bg-[#23213A] text-[#FBF7EE]' : 'bg-[#23213A]/5 text-[#23213A]/60'}`}>
-                      <Upload className="w-3.5 h-3.5" /> Upload file
-                    </button>
-                  )}
-                </div>
-                {sermonMediaMode === 'upload' && (
-                  sermonUploadProgress !== null ? (
-                    <div className="flex items-center gap-3">
-                      <div className="flex-1 h-2 rounded-full bg-[#23213A]/10 overflow-hidden">
-                        <div className="h-full bg-[#E3A857] transition-all" style={{ width: `${sermonUploadProgress}%` }} />
-                      </div>
-                      <span className="text-xs text-[#23213A]/60 tabular-nums">{sermonUploadProgress}%</span>
-                    </div>
-                  ) : (
-                    <label className="flex items-center gap-2 px-4 py-3 rounded-lg border border-dashed border-[#23213A]/25 text-sm text-[#23213A]/60 hover:border-[#E3A857] cursor-pointer transition">
-                      <Upload className="w-4 h-4" />
-                      {sermonForm.video_public_id ? 'Uploaded ✓ — choose another to replace' : 'Choose sermon video (mp4, mov… up to 100 MB)'}
-                      <input type="file" accept="video/*" className="hidden" onChange={(e) => handleSermonFile(e.target.files?.[0] || null)} />
-                    </label>
-                  )
-                )}
-                <input
-                  required={sermonMediaMode === 'link'}
-                  placeholder={sermonMediaMode === 'upload' ? 'Cloudinary URL (filled automatically after upload)' : 'YouTube / Vimeo / direct video URL *'}
-                  value={sermonForm.video_url}
-                  onChange={(e) => { setSermonForm({ ...sermonForm, video_url: e.target.value }); setSermonForm((prev) => ({ ...prev, video_public_id: null })); }}
-                  type="url"
-                  className="w-full px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm"
-                />
-              </div>
-              <textarea required placeholder="Description" value={sermonForm.description} onChange={(e) => setSermonForm({ ...sermonForm, description: e.target.value })} rows={4} className="w-full px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-              <button type="submit" disabled={submitting} className="w-full md:w-auto px-8 py-3 rounded-xl bg-[#23213A] text-[#FBF7EE] font-medium disabled:opacity-50">
-                {submitting ? 'Publishing…' : 'Create Sermon'}
-              </button>
-            </form>
-          )}
-
-          {/* FACTS TAB */}
-          {tab === 'facts' && (
-            <form onSubmit={submitFact} className="bg-white p-5 md:p-6 rounded-2xl border border-[#23213A]/10 space-y-5">
-              <h2 className="font-[family-name:var(--font-display)] text-xl text-[#23213A]">New Bible Fact</h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <input required placeholder="Title" value={factForm.title} onChange={(e) => setFactForm({ ...factForm, title: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <input required placeholder="Category" value={factForm.category} onChange={(e) => setFactForm({ ...factForm, category: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-                <input required placeholder="Bible Reference" value={factForm.bible_reference} onChange={(e) => setFactForm({ ...factForm, bible_reference: e.target.value })} className="px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm md:col-span-2" />
-              </div>
-              <textarea required placeholder="Content" value={factForm.content} onChange={(e) => setFactForm({ ...factForm, content: e.target.value })} rows={4} className="w-full px-4 py-3 rounded-xl border border-[#23213A]/15 text-sm" />
-              <button type="submit" disabled={submitting} className="w-full md:w-auto px-8 py-3 rounded-xl bg-[#23213A] text-[#FBF7EE] font-medium disabled:opacity-50">
-                {submitting ? 'Publishing…' : 'Create Fact'}
-              </button>
-            </form>
-          )}
-
-          {/* TESTIMONIES TAB */}
-          {tab === 'testimonies' && (
-            <div className="bg-white rounded-2xl border border-[#23213A]/10 overflow-hidden">
-              <div className="p-4 md:p-6 border-b border-[#23213A]/5 bg-[#FBF7EE] flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                <h3 className="font-semibold text-[#23213A]">Testimonies</h3>
-                <span className="text-sm text-[#23213A]/60">{testimonies.filter((x) => !x.is_approved).length} awaiting review</span>
-              </div>
-              {testimonies.length === 0 ? (
-                <p className="p-8 text-center text-[#23213A]/50 text-sm">No testimonies submitted yet.</p>
-              ) : (
-                <ul className="divide-y divide-[#23213A]/5">
-                  {testimonies.map((t: any) => (
-                    <li key={t.id} className="p-4 md:p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-[#23213A]">
-                          {t.title}
-                          {t.is_approved ? (
-                            <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full ml-2">published</span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs bg-[#E3A857]/20 text-[#a06a1e] px-2 py-0.5 rounded-full ml-2"><Clock className="w-3 h-3" />pending</span>
-                          )}
-                          <span className="text-xs bg-[#23213A]/5 text-[#23213A]/55 px-2 py-0.5 rounded-full ml-2">{t.category}</span>
-                        </p>
-                        <p className="text-sm text-[#23213A]/60 mt-1 line-clamp-2">{t.story}</p>
-                        <p className="text-xs text-[#23213A]/40 mt-1">{t.author} • {t.created_at ? new Date(t.created_at).toLocaleDateString() : ''}{t.media_url ? ' • has media' : ''}</p>
-                      </div>
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        <button onClick={() => moderateTestimony(t.id, !t.is_approved)}
-                          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition ${
-                            t.is_approved ? 'border border-[#23213A]/15 text-[#23213A]/60 hover:bg-[#23213A]/5' : 'bg-[#E3A857] text-[#171B33] hover:bg-[#E3A857]/85'
-                          }`}>
-                          {t.is_approved ? <><XCircle className="w-4 h-4" /> Unpublish</> : <><CheckCircle2 className="w-4 h-4" /> Approve</>}
-                        </button>
-                        <button onClick={() => adminDeleteTestimony(t.id)}
-                          className="p-2.5 rounded-xl text-[#23213A]/40 hover:text-red-600 hover:bg-red-50 transition" aria-label="Delete testimony">
-                          <XCircle className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-
-          {/* MUSIC TAB */}
-          {tab === 'music' && (
-            <div className="bg-white rounded-2xl border border-[#23213A]/10 overflow-hidden">
-              <div className="p-4 md:p-6 border-b border-[#23213A]/5 bg-[#FBF7EE] flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                <h3 className="font-semibold text-[#23213A]">Worship Songs</h3>
-                <span className="text-sm text-[#23213A]/60">{songs.filter((x) => !x.is_approved).length} awaiting review</span>
-              </div>
-              {songs.length === 0 ? (
-                <p className="p-8 text-center text-[#23213A]/50 text-sm">No songs uploaded yet.</p>
-              ) : (
-                <ul className="divide-y divide-[#23213A]/5">
-                  {songs.map((s: any) => (
-                    <li key={s.id} className="p-4 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="flex-1 min-w-0">
-                        <p className="font-medium text-[#23213A] truncate">
-                          {s.title}
-                          {s.is_approved ? (
-                            <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full ml-2">published</span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-xs bg-[#E3A857]/20 text-[#a06a1e] px-2 py-0.5 rounded-full ml-2"><Clock className="w-3 h-3" />pending</span>
-                          )}
-                          <span className="text-xs bg-[#23213A]/5 text-[#23213A]/55 px-2 py-0.5 rounded-full ml-2">{s.genre}</span>
-                        </p>
-                        <p className="text-sm text-[#23213A]/55 mt-1 truncate">{s.artist} • shared by {s.uploader} • {s.play_count} plays</p>
-                      </div>
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        <audio src={s.audio_url} controls preload="none" className="h-9 w-40 hidden sm:block" />
-                        <button onClick={() => moderateSong(s.id, !s.is_approved)}
-                          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition ${
-                            s.is_approved ? 'border border-[#23213A]/15 text-[#23213A]/60 hover:bg-[#23213A]/5' : 'bg-[#E3A857] text-[#171B33] hover:bg-[#E3A857]/85'
-                          }`}>
-                          {s.is_approved ? <><XCircle className="w-4 h-4" /> Unpublish</> : <><CheckCircle2 className="w-4 h-4" /> Approve</>}
-                        </button>
-                        <button onClick={() => adminDeleteSong(s.id)}
-                          className="p-2.5 rounded-xl text-[#23213A]/40 hover:text-red-600 hover:bg-red-50 transition" aria-label="Delete song">
-                          <XCircle className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-
-          {/* USERS TAB */}
-          {tab === 'users' && (
-            <div className="bg-white rounded-2xl border border-[#23213A]/10 overflow-hidden">
-              <div className="p-4 md:p-6 border-b border-[#23213A]/5 bg-[#FBF7EE] flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                <h3 className="font-semibold text-[#23213A]">Registered Users</h3>
-                <span className="text-sm text-[#23213A]/60">Total: {userCount}</span>
-              </div>
-              <ul className="divide-y divide-[#23213A]/5">
-                {users.map((u: any) => (
-                  <li key={u.id} className="p-4 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[#FBF7EE]">
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-[#23213A] truncate">
-                        {u.username}
-                        {u.is_admin && <span className="text-xs bg-[#E3A857]/20 text-[#E3A857] px-2.5 py-1 rounded-full ml-2">Admin</span>}
-                      </p>
-                      <p className="text-sm text-[#23213A]/50 mt-1 break-all">
-                        {u.email} • {u.faith_journey_stage || 'No stage'} • Streak: {u.streak_count || 0}
-                      </p>
-                    </div>
-                    {!u.is_admin && (
-                      <button 
-                        onClick={() => handleImpersonate(u.id)}
-                        className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-[#23213A] text-[#FBF7EE] text-sm font-medium hover:bg-[#171B33] transition"
-                      >
-                        View as User
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
+      {/* Overview */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        <StatTile icon={Users} label="Members" value={userCount} caption="Registered accounts" />
+        <StatTile icon={Sunrise} label="Devotions" value={devotions.length} caption="Published" />
+        <StatTile icon={Sparkles} label="Testimonies" value={pendingTestimonies} caption="Awaiting review" iconTone={pendingTestimonies ? 'bg-gold/15 text-gold-deep' : 'bg-gold/12 text-gold'} />
+        <StatTile icon={MusicIcon} label="Songs" value={pendingSongs} caption="Awaiting review" iconTone={pendingSongs ? 'bg-gold/15 text-gold-deep' : 'bg-gold/12 text-gold'} />
       </div>
-    </div>
+
+      {/* Tab bar */}
+      <div className="flex gap-1.5 mb-8 overflow-x-auto scrollbar-hide -mx-1 px-1 pb-1">
+        {TABS.map(({ key, label, icon: Icon }) => {
+          const count = tabCount(key);
+          const active = tab === key;
+          return (
+            <button
+              key={key}
+              onClick={() => { setTab(key); setMessage(''); }}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition ${
+                active ? 'bg-ink text-cream' : 'bg-white border border-ink/10 text-ink/60 hover:bg-ink/5'
+              }`}
+            >
+              <Icon className="w-4 h-4" /> {label}
+              {count !== undefined && count > 0 && (
+                <span className={`text-xs px-1.5 py-0.5 rounded-full ${active ? 'bg-cream/20' : 'bg-ink/8'}`}>{count}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {message && <div className="mb-6"><Alert>{message}</Alert></div>}
+
+      {/* DEVOTIONS */}
+      {tab === 'devotions' && (
+        <>
+          <Card className="p-6 mb-8">
+            <h2 className="font-display text-xl text-ink mb-5">New Devotion</h2>
+            <form onSubmit={submitDevotion} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Field label="Title" required><input required value={devForm.title} onChange={(e) => setDevForm({ ...devForm, title: e.target.value })} className={inputCls} /></Field>
+                <Field label="Date" required><input required type="date" value={devForm.date} onChange={(e) => setDevForm({ ...devForm, date: e.target.value })} className={inputCls} /></Field>
+                <Field label="Bible reference" required><input required value={devForm.bible_reference} onChange={(e) => setDevForm({ ...devForm, bible_reference: e.target.value })} className={inputCls} /></Field>
+                <Field label="Author" required><input required value={devForm.author} onChange={(e) => setDevForm({ ...devForm, author: e.target.value })} className={inputCls} /></Field>
+              </div>
+              <Field label="Content" required><textarea required value={devForm.content} onChange={(e) => setDevForm({ ...devForm, content: e.target.value })} rows={6} className={textareaCls} /></Field>
+              <button type="submit" disabled={submitting} className={btn('primary', 'px-8 py-3')}>{submitting ? 'Publishing…' : 'Create Devotion'}</button>
+            </form>
+          </Card>
+          <Card className="divide-y divide-ink/5 overflow-hidden">
+            {devotions.length === 0 ? (
+              <p className="p-8 text-center text-ink/50 text-sm">No devotions yet.</p>
+            ) : devotions.map((d) => (
+              <div key={d.id} className="p-4 md:p-5 flex items-center justify-between gap-3">
+                <div className="min-w-0"><p className="font-medium text-ink truncate">{d.title}</p><p className="text-sm text-ink/50">{d.bible_reference}</p></div>
+                <span className="text-xs text-ink/40 flex-shrink-0">{new Date(d.date).toLocaleDateString()}</span>
+              </div>
+            ))}
+          </Card>
+        </>
+      )}
+
+      {/* SERIES */}
+      {tab === 'series' && (
+        <>
+          <Card className="p-6 mb-8">
+            <h2 className="font-display text-xl text-ink mb-5">New Series</h2>
+            <form onSubmit={submitSeries} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Field label="Title" required><input required value={seriesForm.title} onChange={(e) => setSeriesForm({ ...seriesForm, title: e.target.value })} className={inputCls} /></Field>
+                <Field label="Speaker name" required><input required value={seriesForm.speaker_name} onChange={(e) => setSeriesForm({ ...seriesForm, speaker_name: e.target.value })} className={inputCls} /></Field>
+                <Field label="Thumbnail URL" required><input required value={seriesForm.thumbnail_url} onChange={(e) => setSeriesForm({ ...seriesForm, thumbnail_url: e.target.value })} className={inputCls} /></Field>
+              </div>
+              <Field label="Description" required><textarea required value={seriesForm.description} onChange={(e) => setSeriesForm({ ...seriesForm, description: e.target.value })} rows={4} className={textareaCls} /></Field>
+              <button type="submit" disabled={submitting} className={btn('primary', 'px-8 py-3')}>{submitting ? 'Publishing…' : 'Create Series'}</button>
+            </form>
+          </Card>
+          <Card className="divide-y divide-ink/5 overflow-hidden">
+            {series.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No series yet.</p> : series.map((s) => (
+              <div key={s.id} className="p-4 md:p-5"><p className="font-medium text-ink">{s.title}</p><p className="text-sm text-ink/50">{s.speaker_name}</p></div>
+            ))}
+          </Card>
+        </>
+      )}
+
+      {/* SERMONS */}
+      {tab === 'sermons' && (
+        <Card className="p-6">
+          <h2 className="font-display text-xl text-ink mb-5">New Sermon</h2>
+          <form onSubmit={submitSermon} className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Field label="Series ID" required hint="Which series to attach this sermon to.">
+                <input required type="number" value={selectedSeriesId ?? ''} onChange={(e) => setSelectedSeriesId(parseInt(e.target.value))} className={inputCls} />
+              </Field>
+              <Field label="Title" required><input required value={sermonForm.title} onChange={(e) => setSermonForm({ ...sermonForm, title: e.target.value })} className={inputCls} /></Field>
+              <Field label="Speaker name" required><input required value={sermonForm.speaker_name} onChange={(e) => setSermonForm({ ...sermonForm, speaker_name: e.target.value })} className={inputCls} /></Field>
+              <Field label="Bible passage" required><input required value={sermonForm.bible_passage} onChange={(e) => setSermonForm({ ...sermonForm, bible_passage: e.target.value })} className={inputCls} /></Field>
+            </div>
+
+            <div className="border border-ink/10 rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-medium text-ink/75">Sermon video *</span>
+                <button type="button" onClick={() => setSermonMediaMode('link')} className={sermonMediaMode === 'link' ? btn('primary', 'px-3 py-1.5 text-xs') : btn('ghost', 'px-3 py-1.5 text-xs')}>
+                  <Link2 className="w-3.5 h-3.5" /> Paste link
+                </button>
+                {cloudReady ? (
+                  <button type="button" onClick={() => setSermonMediaMode('upload')} className={sermonMediaMode === 'upload' ? btn('primary', 'px-3 py-1.5 text-xs') : btn('ghost', 'px-3 py-1.5 text-xs')}>
+                    <Upload className="w-3.5 h-3.5" /> Upload file
+                  </button>
+                ) : (
+                  <span className="text-xs text-ink/40 italic">Cloudinary not configured — link only</span>
+                )}
+              </div>
+              {sermonMediaMode === 'upload' && (
+                sermonUploadProgress !== null ? (
+                  <div className="flex items-center gap-3">
+                    <div className="flex-1 h-2 rounded-full bg-ink/10 overflow-hidden"><div className="h-full bg-gold transition-all" style={{ width: `${sermonUploadProgress}%` }} /></div>
+                    <span className="text-xs text-ink/60 tabular-nums">{sermonUploadProgress}%</span>
+                  </div>
+                ) : (
+                  <label className="flex items-center gap-2 px-4 py-3 rounded-lg border border-dashed border-ink/25 text-sm text-ink/60 hover:border-gold cursor-pointer transition">
+                    <Upload className="w-4 h-4" />
+                    {sermonForm.video_public_id ? 'Uploaded ✓ — choose another to replace' : 'Choose sermon video (mp4, mov… up to 100 MB)'}
+                    <input type="file" accept="video/*" className="hidden" onChange={(e) => handleSermonFile(e.target.files?.[0] || null)} />
+                  </label>
+                )
+              )}
+              <input required={sermonMediaMode === 'link'} placeholder={sermonMediaMode === 'upload' ? 'Cloudinary URL (filled automatically)' : 'YouTube / Vimeo / direct video URL *'} value={sermonForm.video_url} onChange={(e) => setSermonForm((prev) => ({ ...prev, video_url: e.target.value, video_public_id: null }))} type="url" className={inputCls} />
+            </div>
+
+            <Field label="Description" required><textarea required value={sermonForm.description} onChange={(e) => setSermonForm({ ...sermonForm, description: e.target.value })} rows={4} className={textareaCls} /></Field>
+            <button type="submit" disabled={submitting} className={btn('primary', 'px-8 py-3')}>{submitting ? 'Publishing…' : 'Create Sermon'}</button>
+          </form>
+        </Card>
+      )}
+
+      {/* FACTS */}
+      {tab === 'facts' && (
+        <>
+          <Card className="p-6 mb-8">
+            <h2 className="font-display text-xl text-ink mb-5">New Bible Fact</h2>
+            <form onSubmit={submitFact} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Field label="Title" required><input required value={factForm.title} onChange={(e) => setFactForm({ ...factForm, title: e.target.value })} className={inputCls} /></Field>
+                <Field label="Category" required><input required value={factForm.category} onChange={(e) => setFactForm({ ...factForm, category: e.target.value })} className={inputCls} /></Field>
+                <Field label="Bible reference" required><input required value={factForm.bible_reference} onChange={(e) => setFactForm({ ...factForm, bible_reference: e.target.value })} className={inputCls} /></Field>
+                <Field label="Difficulty">
+                  <select value={factForm.difficulty_level} onChange={(e) => setFactForm({ ...factForm, difficulty_level: e.target.value })} className={inputCls}>
+                    <option>Beginner</option><option>Intermediate</option><option>Advanced</option>
+                  </select>
+                </Field>
+              </div>
+              <Field label="Content" required><textarea required value={factForm.content} onChange={(e) => setFactForm({ ...factForm, content: e.target.value })} rows={4} className={textareaCls} /></Field>
+              <button type="submit" disabled={submitting} className={btn('primary', 'px-8 py-3')}>{submitting ? 'Publishing…' : 'Create Fact'}</button>
+            </form>
+          </Card>
+          <Card className="divide-y divide-ink/5 overflow-hidden">
+            {facts.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No facts yet.</p> : facts.map((f) => (
+              <div key={f.id} className="p-4 md:p-5"><Badge tone="gold" className="mb-1.5">{f.category}</Badge><p className="font-medium text-ink">{f.title}</p></div>
+            ))}
+          </Card>
+        </>
+      )}
+
+      {/* PRAYERS */}
+      {tab === 'prayers' && (
+        <Card className="divide-y divide-ink/5 overflow-hidden">
+          {prayers.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No prayer requests yet.</p> : prayers.map((p) => (
+            <div key={p.id} className="p-4 md:p-5">
+              <div className="flex items-center gap-2 mb-2">
+                <Badge tone={p.is_resolved ? 'green' : 'neutral'}>{p.is_resolved ? 'Answered' : 'Active'}</Badge>
+                <span className="text-xs text-ink/40 ml-auto">{p.created_at ? new Date(p.created_at).toLocaleDateString() : ''}</span>
+              </div>
+              <p className="text-ink/80 text-sm leading-relaxed line-clamp-3">{p.content}</p>
+              <p className="text-xs text-ink/45 mt-2">— {p.author || 'Anonymous'}</p>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {/* TESTIMONIES */}
+      {tab === 'testimonies' && (
+        <Card className="divide-y divide-ink/5 overflow-hidden">
+          {testimonies.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No testimonies submitted yet.</p> : testimonies.map((t) => (
+            <div key={t.id} className="p-4 md:p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                  <p className="font-medium text-ink">{t.title}</p>
+                  {t.is_approved ? <Badge tone="green">Published</Badge> : <Badge tone="gold"><Clock className="w-3 h-3" />Pending</Badge>}
+                  <Badge tone="neutral">{t.category}</Badge>
+                </div>
+                <p className="text-sm text-ink/60 line-clamp-2">{t.story}</p>
+                <p className="text-xs text-ink/40 mt-1">{t.author} • {t.created_at ? new Date(t.created_at).toLocaleDateString() : ''}{t.media_url ? ' • has media' : ''}</p>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button onClick={() => moderateTestimony(t.id, !t.is_approved)} className={t.is_approved ? btn('secondary', 'px-4 py-2') : btn('gold', 'px-4 py-2')}>
+                  {t.is_approved ? 'Unpublish' : 'Approve'}
+                </button>
+                <button onClick={() => adminDeleteTestimony(t.id)} className="p-2.5 rounded-xl text-ink/40 hover:text-red-600 hover:bg-red-50 transition" aria-label="Delete"><Trash2 className="w-4 h-4" /></button>
+              </div>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {/* MUSIC */}
+      {tab === 'music' && (
+        <Card className="divide-y divide-ink/5 overflow-hidden">
+          {songs.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No songs uploaded yet.</p> : songs.map((s) => (
+            <div key={s.id} className="p-4 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 mb-1">
+                  <p className="font-medium text-ink truncate">{s.title}</p>
+                  {s.is_approved ? <Badge tone="green">Published</Badge> : <Badge tone="gold"><Clock className="w-3 h-3" />Pending</Badge>}
+                  <Badge tone="neutral">{s.genre}</Badge>
+                </div>
+                <p className="text-sm text-ink/55 truncate">{s.artist} • shared by {s.uploader} • {s.play_count} plays</p>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <audio src={s.audio_url} controls preload="none" className="h-9 w-40 hidden sm:block" />
+                <button onClick={() => moderateSong(s.id, !s.is_approved)} className={s.is_approved ? btn('secondary', 'px-4 py-2') : btn('gold', 'px-4 py-2')}>
+                  {s.is_approved ? 'Unpublish' : 'Approve'}
+                </button>
+                <button onClick={() => adminDeleteSong(s.id)} className="p-2.5 rounded-xl text-ink/40 hover:text-red-600 hover:bg-red-50 transition" aria-label="Delete"><Trash2 className="w-4 h-4" /></button>
+              </div>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {/* USERS */}
+      {tab === 'users' && (
+        <Card className="divide-y divide-ink/5 overflow-hidden">
+          {users.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No users found.</p> : users.map((u) => (
+            <div key={u.id} className="p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-cream transition">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 ${u.is_admin ? 'bg-gold/15 text-gold-deep' : 'bg-ink/5 text-ink/50'}`}>
+                  {u.is_admin ? <UserCog className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="font-medium text-ink truncate">{u.username}</p>
+                    {u.is_admin && <Badge tone="gold">Admin</Badge>}
+                  </div>
+                  <p className="text-sm text-ink/50 truncate">{u.email} • {u.faith_journey_stage || 'No stage'} • {u.streak_count || 0} day streak</p>
+                </div>
+              </div>
+              {!u.is_admin && (
+                <button onClick={() => handleImpersonate(u.id)} className={btn('primary', 'w-full sm:w-auto px-5 py-2.5')}>View as User</button>
+              )}
+            </div>
+          ))}
+        </Card>
+      )}
+    </PageShell>
   );
 }

@@ -69,7 +69,7 @@ export default function AuthModal({ initialMode, onSuccess, onClose }: AuthModal
           <X className="w-5 h-5 text-[#5A4A4A]" />
         </button>
 
-        <h2 className="font-[family-name:var(--font-display)] text-2xl text-[#5A4A4A] mb-2 text-center">
+        <h2 className="font-display text-2xl text-[#5A4A4A] mb-2 text-center">
           {mode === 'login' && 'Welcome Back'}
           {mode === 'register' && 'Join Christ-Like'}
           {mode === 'forgot' && 'Reset Password'}

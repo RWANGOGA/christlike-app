@@ -8,12 +8,12 @@ import MusicPlayerProvider from '@/components/MusicPlayer';
 const spectral = Spectral({
   subsets: ['latin'],
   weight: ['500', '600', '700'],
-  variable: '--font-display',
+  variable: '--font-spectral',
 });
 
 const inter = Inter({
   subsets: ['latin'],
-  variable: '--font-body',
+  variable: '--font-inter',
 });
 
 export const metadata = {
@@ -41,8 +41,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" suppressHydrationWarning>
       <body
-        // 👇 Added flex flex-col min-h-screen so the footer pushes to the bottom
-        className={`${spectral.variable} ${inter.variable} font-sans bg-[#F5EFE6] flex flex-col min-h-screen`}
+        // Design tokens live in globals.css; body only wires the font vars
+        className={`${spectral.variable} ${inter.variable} font-sans flex flex-col min-h-screen`}
         suppressHydrationWarning
       >
         {/* Header is fixed at the top */}

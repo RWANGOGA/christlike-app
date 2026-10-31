@@ -1,7 +1,7 @@
 'use client';
 import { useState, useEffect } from 'react';
-import Sidebar from '@/components/Sidebar';
 import { api } from '@/lib/api';
+import { PageShell, PageHeader, Card, Field, Alert, btn, inputCls } from '@/components/ui';
 import { User, Lock } from 'lucide-react';
 
 export default function SettingsPage() {
@@ -11,64 +11,91 @@ export default function SettingsPage() {
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
     const load = async () => {
       try {
         const u = await api.get('/users/me');
         setUser(u); setEmail(u.email); setStage(u.faith_journey_stage || '');
-      } catch {}
+      } catch { /* handled by api redirect */ }
     };
     load();
   }, []);
 
+  const flash = (msg: string) => { setError(''); setMessage(msg); };
+
   const handleProfile = async (e: React.FormEvent) => {
-    e.preventDefault(); setMessage('');
+    e.preventDefault(); setMessage(''); setError('');
     try {
       await api.patch('/users/me', { email, faith_journey_stage: stage });
-      setMessage('Profile updated successfully!');
-    } catch (err: any) { setMessage(err.message); }
+      flash('Profile updated successfully.');
+    } catch (err) { setMessage(''); setError(err instanceof Error ? err.message : 'Update failed'); }
   };
 
   const handlePassword = async (e: React.FormEvent) => {
-    e.preventDefault(); setMessage('');
+    e.preventDefault(); setMessage(''); setError('');
     try {
       await api.patch('/users/me', { current_password: currentPwd, new_password: newPwd });
-      setMessage('Password changed successfully!');
+      flash('Password changed successfully.');
       setCurrentPwd(''); setNewPwd('');
-    } catch (err: any) { setMessage(err.message); }
+    } catch (err) { setMessage(''); setError(err instanceof Error ? err.message : 'Update failed'); }
   };
 
-  if (!user) return <div className="flex items-center justify-center min-h-screen bg-[#FBF7EE]"><div className="w-8 h-8 border-2 border-[#23213A]/20 border-t-[#23213A] rounded-full animate-spin" /></div>;
+  if (!user) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-parchment">
+        <div className="w-8 h-8 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
+      </div>
+    );
+  }
 
   return (
-    <div className="flex bg-[#FBF7EE] min-h-screen">
-      <Sidebar />
-      <div className="flex-1 min-w-0 ml-0 md:ml-64 p-4 pt-20 md:p-8 md:pt-8 max-w-3xl mx-auto">
-        <h1 className="font-[family-name:var(--font-display)] text-2xl text-[#23213A] mb-8">Account Settings</h1>
-        
-        {message && <p className="text-sm text-[#23213A]/70 bg-[#E3A857]/10 border border-[#E3A857]/20 rounded-lg px-4 py-2.5 mb-6">{message}</p>}
+    <PageShell width="md">
+      <PageHeader eyebrow="Your Account" title="Settings" subtitle="Manage your profile and keep your account secure." />
 
-        <form onSubmit={handleProfile} className="bg-white p-6 rounded-xl border border-[#23213A]/10 mb-6 space-y-4">
-          <div className="flex items-center gap-2 mb-2"><User className="w-5 h-5 text-[#E3A857]" /> <h2 className="font-semibold text-[#23213A]">Profile Information</h2></div>
-          <input required placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2.5 rounded-lg border border-[#23213A]/15 text-sm" />
-          <select value={stage} onChange={(e) => setStage(e.target.value)} className="w-full px-3.5 py-2.5 rounded-lg border border-[#23213A]/15 text-sm">
-            <option value="">Select Faith Stage...</option>
-            <option value="Seeker">Seeker</option>
-            <option value="New Believer">New Believer</option>
-            <option value="Growing">Growing</option>
-            <option value="Mature">Mature</option>
-          </select>
-          <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#23213A] text-[#FBF7EE] text-sm font-medium">Save Profile</button>
-        </form>
-
-        <form onSubmit={handlePassword} className="bg-white p-6 rounded-xl border border-[#23213A]/10 space-y-4">
-          <div className="flex items-center gap-2 mb-2"><Lock className="w-5 h-5 text-[#E3A857]" /> <h2 className="font-semibold text-[#23213A]">Change Password</h2></div>
-          <input type="password" required placeholder="Current Password" value={currentPwd} onChange={(e) => setCurrentPwd(e.target.value)} className="w-full px-3.5 py-2.5 rounded-lg border border-[#23213A]/15 text-sm" />
-          <input type="password" required placeholder="New Password" value={newPwd} onChange={(e) => setNewPwd(e.target.value)} className="w-full px-3.5 py-2.5 rounded-lg border border-[#23213A]/15 text-sm" />
-          <button type="submit" className="px-5 py-2.5 rounded-lg bg-[#23213A] text-[#FBF7EE] text-sm font-medium">Update Password</button>
-        </form>
+      <div className="space-y-4 mb-6">
+        {message && <Alert tone="green">{message}</Alert>}
+        {error && <Alert tone="red">{error}</Alert>}
       </div>
-    </div>
+
+      <Card className="p-6 mb-6">
+        <div className="flex items-center gap-2 mb-5">
+          <User className="w-5 h-5 text-gold-deep" />
+          <h2 className="font-display text-lg text-ink">Profile information</h2>
+        </div>
+        <form onSubmit={handleProfile} className="space-y-4">
+          <Field label="Email" required>
+            <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} />
+          </Field>
+          <Field label="Faith journey stage">
+            <select value={stage} onChange={(e) => setStage(e.target.value)} className={inputCls}>
+              <option value="">Select a stage…</option>
+              <option value="Seeker">Seeker</option>
+              <option value="New Believer">New Believer</option>
+              <option value="Growing">Growing</option>
+              <option value="Mature">Mature</option>
+            </select>
+          </Field>
+          <button type="submit" className={btn('primary', 'px-5 py-2.5')}>Save Profile</button>
+        </form>
+      </Card>
+
+      <Card className="p-6">
+        <div className="flex items-center gap-2 mb-5">
+          <Lock className="w-5 h-5 text-gold-deep" />
+          <h2 className="font-display text-lg text-ink">Change password</h2>
+        </div>
+        <form onSubmit={handlePassword} className="space-y-4">
+          <Field label="Current password" required>
+            <input required type="password" value={currentPwd} onChange={(e) => setCurrentPwd(e.target.value)} className={inputCls} />
+          </Field>
+          <Field label="New password" required hint="At least 6 characters.">
+            <input required type="password" value={newPwd} onChange={(e) => setNewPwd(e.target.value)} className={inputCls} />
+          </Field>
+          <button type="submit" className={btn('primary', 'px-5 py-2.5')}>Update Password</button>
+        </form>
+      </Card>
+    </PageShell>
   );
 }

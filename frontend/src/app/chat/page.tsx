@@ -346,41 +346,41 @@ export default function ChatPage() {
     msg.isMine ? 'You' : msg.sender_name || `User #${msg.sender_id}`;
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-1px)] bg-[#FBF7EE]">
+    <div className="flex h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-1px)] bg-cream">
       {/* Online Users Sidebar (drawer on mobile, fixed column on desktop) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-[#23213A]/10 flex flex-col transition-transform duration-300 ease-in-out md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-white border-r border-ink/10 flex flex-col transition-transform duration-300 ease-in-out md:static md:translate-x-0 ${
           showOnline ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex items-center justify-between p-4 border-b border-[#23213A]/10">
-          <h2 className="font-[family-name:var(--font-display)] text-lg text-[#23213A] flex items-center gap-2">
+        <div className="flex items-center justify-between p-4 border-b border-ink/10">
+          <h2 className="font-display text-lg text-ink flex items-center gap-2">
             <Users className="w-5 h-5" />
             Online
           </h2>
-          <button onClick={() => setShowOnline(false)} className="md:hidden p-2 text-[#23213A]/50" aria-label="Close online list">
+          <button onClick={() => setShowOnline(false)} className="md:hidden p-2 text-ink/50" aria-label="Close online list">
             <X className="w-5 h-5" />
           </button>
         </div>
-        <p className="px-4 py-2 text-xs text-[#23213A]/50 border-b border-[#23213A]/5">
+        <p className="px-4 py-2 text-xs text-ink/50 border-b border-ink/5">
           {onlineUsers.length} user{onlineUsers.length === 1 ? '' : 's'} connected
         </p>
         <div className="flex-1 overflow-y-auto">
           {onlineUsers.map((u) => (
             <div
               key={u.user_id}
-              className={`w-full text-left px-4 py-3 hover:bg-[#FBF7EE] transition border-b border-[#23213A]/5 ${
-                u.user_id === user?.id ? 'bg-[#E3A857]/10' : ''
+              className={`w-full text-left px-4 py-3 hover:bg-cream transition border-b border-ink/5 ${
+                u.user_id === user?.id ? 'bg-gold/10' : ''
               }`}
             >
-              <p className="text-sm font-medium text-[#23213A] truncate">
+              <p className="text-sm font-medium text-ink truncate">
                 {u.username} {u.user_id === user?.id ? '(you)' : ''}
               </p>
-              {u.is_admin && <p className="text-xs text-[#E3A857]">Admin</p>}
+              {u.is_admin && <p className="text-xs text-gold">Admin</p>}
             </div>
           ))}
           {onlineUsers.length === 0 && (
-            <p className="px-4 py-3 text-xs text-[#23213A]/40">No one else is online.</p>
+            <p className="px-4 py-3 text-xs text-ink/40">No one else is online.</p>
           )}
         </div>
       </aside>
@@ -392,24 +392,24 @@ export default function ChatPage() {
       {/* Chat Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Chat Header */}
-        <div className="bg-white border-b border-[#23213A]/10 px-3 md:px-4 py-3 flex items-center gap-3">
+        <div className="bg-white border-b border-ink/10 px-3 md:px-4 py-3 flex items-center gap-3">
           <div className="flex-1 min-w-0">
-            <h3 className="font-[family-name:var(--font-display)] text-base md:text-lg text-[#23213A] truncate">
+            <h3 className="font-display text-base md:text-lg text-ink truncate">
               Community Chat
             </h3>
-            <p className={`text-xs flex items-center gap-1 ${connState === 'connected' ? 'text-[#23213A]/50' : 'text-[#C99595]'}`}>
+            <p className={`text-xs flex items-center gap-1 ${connState === 'connected' ? 'text-ink/50' : 'text-red-400'}`}>
               {connState !== 'connected' && <WifiOff className="w-3 h-3" />}
               {connectionLabel}
             </p>
           </div>
           <button
             onClick={() => { setShowOnline((v) => !v); refreshOnline(); }}
-            className="md:hidden relative p-2 rounded-full bg-[#F5EFE6] text-[#5A4A4A]"
+            className="md:hidden relative p-2 rounded-full bg-parchment text-ink/70"
             aria-label="Show online users"
           >
             <Users className="w-5 h-5" />
             {onlineUsers.length > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-[#E3A857] text-[10px] text-white flex items-center justify-center">
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-gold text-[10px] text-night flex items-center justify-center">
                 {onlineUsers.length}
               </span>
             )}
@@ -420,14 +420,14 @@ export default function ChatPage() {
         <div className="flex-1 overflow-y-auto p-3 md:p-4 space-y-3">
           {messages.map((msg) =>
             msg.kind === 'notice' ? (
-              <p key={msg.id} className="text-center text-xs text-[#23213A]/40">{msg.content}</p>
+              <p key={msg.id} className="text-center text-xs text-ink/40">{msg.content}</p>
             ) : (
               <div key={msg.id} className={`flex ${msg.isMine ? 'justify-end' : 'justify-start'}`}>
                 <div
                   className={`max-w-[85%] md:max-w-[70%] rounded-2xl px-3 py-2.5 ${
                     msg.isMine
-                      ? 'bg-[#23213A] text-[#FBF7EE]'
-                      : 'bg-white border border-[#23213A]/10 text-[#23213A]'
+                      ? 'bg-ink text-cream'
+                      : 'bg-white border border-ink/10 text-ink'
                   }`}
                 >
                   {msg.content_type === 'file' && msg.file_url && (
@@ -447,7 +447,7 @@ export default function ChatPage() {
                         ) : mediaUrls[msg.id] && (msg.file_content_type || '').startsWith('video/') ? (
                           <video src={mediaUrls[msg.id]} controls className="rounded-lg max-h-64 w-full mb-2" />
                         ) : (
-                          <div className={`p-3 rounded-lg flex items-center gap-3 ${msg.isMine ? 'bg-white/10' : 'bg-[#F5EFE6]'}`}>
+                          <div className={`p-3 rounded-lg flex items-center gap-3 ${msg.isMine ? 'bg-white/10' : 'bg-parchment'}`}>
                             {getFileIcon(msg.file_content_type)}
                             <div className="flex-1 min-w-0">
                               <p className="text-sm font-medium truncate">{msg.file_name}</p>
@@ -469,7 +469,7 @@ export default function ChatPage() {
                   {msg.content && (
                     <p className="text-sm whitespace-pre-wrap break-words">{msg.content}</p>
                   )}
-                  <p className={`text-xs mt-1.5 ${msg.isMine ? 'text-[#FBF7EE]/50' : 'text-[#23213A]/40'}`}>
+                  <p className={`text-xs mt-1.5 ${msg.isMine ? 'text-cream/50' : 'text-ink/40'}`}>
                     {nameFor(msg)} · {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     {msg.isMine && <Check className="w-3 h-3 inline ml-1" />}
                   </p>
@@ -481,7 +481,7 @@ export default function ChatPage() {
         </div>
 
         {/* Input Area */}
-        <div className="bg-white border-t border-[#23213A]/10 p-3 md:p-4">
+        <div className="bg-white border-t border-ink/10 p-3 md:p-4">
           <div className="flex items-end gap-2">
             <input
               ref={fileInputRef}
@@ -493,7 +493,7 @@ export default function ChatPage() {
             <button
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading || connState !== 'connected'}
-              className="p-3 md:p-3 rounded-full bg-[#F5EFE6] text-[#5A4A4A] hover:bg-[#E3A857]/10 transition disabled:opacity-50 flex-shrink-0 min-w-11 min-h-11"
+              className="p-3 md:p-3 rounded-full bg-parchment text-ink/70 hover:bg-gold/10 transition disabled:opacity-50 flex-shrink-0 min-w-11 min-h-11"
               aria-label="Attach file"
             >
               {uploading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Paperclip className="w-5 h-5" />}
@@ -504,12 +504,12 @@ export default function ChatPage() {
               onChange={(e) => setNewMessage(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), sendMessage())}
               placeholder={connState === 'connected' ? 'Type a message...' : 'Reconnecting...'}
-              className="flex-1 px-4 py-3 rounded-full border border-[#23213A]/15 text-sm focus:outline-none focus:border-[#D4A5A5] focus:ring-1 focus:ring-[#D4A5A5] min-w-0"
+              className="flex-1 px-4 py-3 rounded-full border border-ink/15 text-sm focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold min-w-0"
             />
             <button
               onClick={sendMessage}
               disabled={!newMessage.trim() || connState !== 'connected'}
-              className="p-3 md:p-3 rounded-full bg-[#D4A5A5] text-white hover:bg-[#C99595] transition disabled:opacity-50 flex-shrink-0 min-w-11 min-h-11"
+              className="p-3 md:p-3 rounded-full bg-gold text-night hover:bg-gold/85 transition disabled:opacity-50 flex-shrink-0 min-w-11 min-h-11"
               aria-label="Send message"
             >
               <Send className="w-5 h-5" />
@@ -520,7 +520,7 @@ export default function ChatPage() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] bg-[#23213A] text-[#FBF7EE] text-sm px-4 py-2.5 rounded-full shadow-lg">
+        <div className="fixed bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] bg-ink text-cream text-sm px-4 py-2.5 rounded-full shadow-lg">
           {toast}
         </div>
       )}
