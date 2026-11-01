@@ -35,17 +35,17 @@ export default function Sidebar() {
   return (
     <>
       {/* Mobile top bar with hamburger toggle */}
-      <div className="md:hidden fixed top-0 left-0 right-0 h-14 bg-[#23213A] flex items-center justify-between px-4 z-40">
+      <div className="md:hidden fixed top-0 left-0 right-0 h-14 bg-parchment border-b border-ink/[0.06] flex items-center justify-between px-4 z-40">
         <Link
           href="/?view=home"
           prefetch={false}
-          className="font-display text-lg text-[#FBF7EE] tracking-wide"
+          className="font-display text-lg text-ink tracking-wide"
         >
           CHRIST-LIKE
         </Link>
         <button
           onClick={() => setIsOpen(!isOpen)}
-          className="text-[#FBF7EE] p-2"
+          className="text-ink p-2"
           aria-label="Toggle menu"
         >
           {isOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
@@ -62,19 +62,19 @@ export default function Sidebar() {
 
       {/* Sidebar itself */}
       <aside
-        className={`w-64 bg-[#23213A] h-screen fixed left-0 top-0 flex flex-col z-50 transition-transform duration-300 ease-in-out
+        className={`w-64 bg-cream border-r border-ink/[0.06] h-screen fixed left-0 top-0 flex flex-col z-50 transition-transform duration-300 ease-in-out
           ${isOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0`}
       >
         {/* Logo (hidden on mobile since top bar already shows it) */}
-        <div className="hidden md:block p-6 border-b border-[#FBF7EE]/10">
+        <div className="hidden md:block p-6 border-b border-ink/[0.06]">
           <Link
             href="/?view=home"
             prefetch={false}
-            className="font-display text-xl text-[#FBF7EE] tracking-wide hover:text-[#E3A857] transition"
+            className="font-display text-xl text-ink tracking-wide hover:text-gold transition"
           >
             CHRIST-LIKE
           </Link>
-          <p className="text-xs text-[#FBF7EE]/40 mt-1">Discipleship Platform</p>
+          <p className="text-xs text-ink/40 mt-1">Discipleship Platform</p>
         </div>
 
         {/* Spacer to push nav below mobile top bar */}
@@ -93,8 +93,8 @@ export default function Sidebar() {
                 prefetch={false}
                 className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                   isActive
-                    ? 'bg-[#E3A857]/10 text-[#E3A857]'
-                    : 'text-[#FBF7EE]/60 hover:bg-[#FBF7EE]/5 hover:text-[#FBF7EE]'
+                    ? 'bg-gold/10 text-gold-deep'
+                    : 'text-ink/60 hover:bg-ink/5 hover:text-ink'
                 }`}
               >
                 <Icon className="w-5 h-5" strokeWidth={1.5} />
@@ -105,12 +105,12 @@ export default function Sidebar() {
         </nav>
 
         {/* Footer / Home, Settings & Logout */}
-        <div className="p-4 border-t border-[#FBF7EE]/10 space-y-1">
+        <div className="p-4 border-t border-ink/[0.06] space-y-1">
         <Link
           href="/?view=home"
           onClick={handleNavClick}
           prefetch={false}
-          className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-[#FBF7EE]/60 hover:bg-[#FBF7EE]/5 hover:text-[#FBF7EE] transition-colors"
+          className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-ink/60 hover:bg-ink/5 hover:text-ink transition-colors"
         >
             <Home className="w-5 h-5" strokeWidth={1.5} /> Back to Home
           </Link>
@@ -121,8 +121,8 @@ export default function Sidebar() {
             prefetch={false}
             className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
               pathname === '/settings'
-                ? 'bg-[#E3A857]/10 text-[#E3A857]'
-                : 'text-[#FBF7EE]/60 hover:bg-[#FBF7EE]/5 hover:text-[#FBF7EE]'
+                ? 'bg-gold/10 text-gold-deep'
+                : 'text-ink/60 hover:bg-ink/5 hover:text-ink'
             }`}
           >
             <Settings className="w-5 h-5" strokeWidth={1.5} /> Account Settings
@@ -130,7 +130,7 @@ export default function Sidebar() {
 
           <button
             onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-[#FBF7EE]/60 hover:bg-[#FBF7EE]/5 hover:text-[#FBF7EE] transition-colors"
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-ink/60 hover:bg-ink/5 hover:text-ink transition-colors"
           >
             <LogOut className="w-5 h-5" strokeWidth={1.5} /> Sign Out
           </button>

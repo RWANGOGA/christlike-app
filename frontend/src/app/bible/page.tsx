@@ -501,12 +501,12 @@ export default function BibleReader() {
   };
 
   return (
-    <div className="flex bg-cream min-h-screen">
+    <div className="flex bg-parchment min-h-screen">
       <Sidebar />
       <div className="flex-1 ml-0 md:ml-64 pt-24 md:pt-12 px-4 sm:px-8 pb-24 max-w-4xl mx-auto w-full">
         <header className="mb-8">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-gold-deep mb-1.5">Scripture</p>
-          <h1 className="font-display text-3xl md:text-4xl text-ink leading-tight">Read the Bible</h1>
+          <p className="text-[13px] font-medium text-gold-deep/90 mb-1">Scripture</p>
+          <h1 className="font-display text-3xl md:text-[2.1rem] text-ink leading-[1.15] tracking-[-0.01em]">Read the Bible</h1>
           <p className="text-ink/50 mt-2 text-sm md:text-base max-w-xl">
             Your pocket Bible — tap verses to highlight, listen to keep reading.
           </p>
@@ -587,7 +587,7 @@ export default function BibleReader() {
 
         {/* Audio Player Controls */}
         {verses.length > 0 && (
-          <div className="bg-white p-4 rounded-xl border border-ink/10 mb-6 shadow-sm">
+          <div className="bg-cream p-4 rounded-xl border border-ink/[0.06] mb-6">
             {/* mode toggle */}
             <div className="flex items-center gap-2 mb-4">
               <div className="inline-flex rounded-full bg-ink/5 p-1">

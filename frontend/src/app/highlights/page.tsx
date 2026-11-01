@@ -138,7 +138,7 @@ export default function HighlightsPage() {
                   .map((h) => (
                     <div
                       key={h.id}
-                      className="bg-white rounded-2xl border border-ink/8 shadow-sm p-4 flex items-start gap-3"
+                      className="bg-cream rounded-2xl border border-ink/[0.06] p-4 flex items-start gap-3"
                       style={{ borderLeft: `5px solid ${CHIP[h.color] || '#fde68a'}` }}
                     >
                       <div className="flex-1 min-w-0">

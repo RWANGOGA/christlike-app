@@ -343,7 +343,7 @@ export default function MusicPage() {
             {songs.map((s) => {
               const isCurrent = player.current?.id === s.id;
               return (
-                <div key={s.id} className="bg-white rounded-2xl border border-ink/8 shadow-sm overflow-hidden group">
+                <div key={s.id} className="bg-cream rounded-2xl border border-ink/[0.06] overflow-hidden group">
                   <button onClick={() => setOpenSong(s)} className="block w-full text-left">
                     <div className="aspect-square bg-gradient-to-br from-ink to-night relative">
                       {s.artwork_url ? (
@@ -418,8 +418,8 @@ export default function MusicPage() {
       {/* Song modal: lyrics scroll while the persistent player keeps playing */}
       {openSong && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4" onClick={() => setOpenSong(null)}>
-          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start gap-3 p-4 md:p-5 border-b border-ink/8">
+          <div className="bg-cream w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start gap-3 p-4 md:p-5 border-b border-ink/[0.06]">
               <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-ink to-night flex items-center justify-center flex-shrink-0 overflow-hidden">
                 {openSong.artwork_url ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -437,7 +437,7 @@ export default function MusicPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex items-center gap-3 px-4 md:px-5 py-3 border-b border-ink/8">
+            <div className="flex items-center gap-3 px-4 md:px-5 py-3 border-b border-ink/[0.06]">
               <button onClick={() => playFrom(openSong)} className={btn('gold', 'rounded-full px-4 py-2')}>
                 <Play className="w-4 h-4" fill="currentColor" />
                 {player.current?.id === openSong.id && player.isPlaying ? 'Playing' : 'Play'}

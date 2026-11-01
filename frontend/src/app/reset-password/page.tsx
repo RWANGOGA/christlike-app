@@ -41,7 +41,7 @@ export default function ResetPasswordPage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-parchment px-4 py-20">
-      <div className="bg-white p-8 md:p-10 rounded-2xl border border-ink/8 shadow-sm w-full max-w-md">
+      <div className="bg-cream p-8 md:p-10 rounded-2xl border border-ink/[0.06] w-full max-w-md">
         <div className="text-center mb-8">
           <div className="w-14 h-14 rounded-2xl bg-gold/12 flex items-center justify-center mx-auto mb-4">
             {success ? <CheckCircle className="w-7 h-7 text-emerald-600" /> : <Lock className="w-7 h-7 text-gold-deep" />}

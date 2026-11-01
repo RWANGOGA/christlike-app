@@ -54,12 +54,12 @@ export function PageHeader({
         </Link>
       )}
       {eyebrow && (
-        <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-gold-deep mb-1.5">{eyebrow}</p>
+        <p className="text-[13px] font-medium text-gold-deep/90 mb-1">{eyebrow}</p>
       )}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="font-display text-3xl md:text-4xl text-ink leading-tight">{title}</h1>
-          {subtitle && <p className="text-ink/50 mt-2 text-sm md:text-base max-w-xl">{subtitle}</p>}
+          <h1 className="font-display text-3xl md:text-[2.1rem] text-ink leading-[1.15] tracking-[-0.01em]">{title}</h1>
+          {subtitle && <p className="text-ink/50 mt-2 text-[15px] md:text-base max-w-xl leading-relaxed">{subtitle}</p>}
         </div>
         {actions && <div className="flex items-center gap-2 flex-shrink-0">{actions}</div>}
       </div>
@@ -88,7 +88,7 @@ export function Card({
   as?: 'div' | 'section' | 'article' | 'li';
 }) {
   return (
-    <Tag className={`bg-white rounded-2xl border border-ink/8 shadow-sm ${className}`}>
+    <Tag className={`bg-cream rounded-2xl border border-ink/[0.06] ${className}`}>
       {children}
     </Tag>
   );
@@ -229,13 +229,13 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4" onClick={onClose}>
       <div
-        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[85vh] overflow-y-auto"
+        className="bg-cream w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[85vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={title}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-ink/8 sticky top-0 bg-white rounded-t-2xl">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-ink/[0.06] sticky top-0 bg-cream rounded-t-2xl">
           <h2 className="font-display text-lg text-ink">{title}</h2>
           <button onClick={onClose} className="p-1.5 rounded-lg text-ink/40 hover:bg-ink/5 transition" aria-label="Close">
             <X className="w-5 h-5" />
@@ -259,7 +259,7 @@ export function Tabs({
   onChange: (key: string) => void;
 }) {
   return (
-    <div className="flex gap-1.5 bg-white border border-ink/10 rounded-xl p-1.5 w-fit max-w-full overflow-x-auto scrollbar-hide">
+    <div className="flex gap-1.5 bg-cream border border-ink/[0.06] rounded-xl p-1.5 w-fit max-w-full overflow-x-auto scrollbar-hide">
       {tabs.map((t) => {
         const Icon = t.icon;
         return (
@@ -284,7 +284,7 @@ export function Chip({ label, active, onClick }: { label: string; active: boolea
     <button
       onClick={onClick}
       className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
-        active ? 'bg-gold text-night' : 'bg-white text-ink/55 border border-ink/10 hover:border-gold/50'
+        active ? 'bg-gold text-night' : 'bg-cream text-ink/55 border border-ink/10 hover:border-gold/50'
       }`}
     >
       {label}
@@ -313,7 +313,7 @@ export function StatTile({
         <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${iconTone}`}>
           <Icon className="w-5 h-5" strokeWidth={1.75} />
         </div>
-        <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/45">{label}</h3>
+        <h3 className="text-sm font-medium text-ink/55">{label}</h3>
       </div>
       <p className="text-3xl font-semibold text-ink tabular-nums leading-none">{value}</p>
       {caption && <p className="text-xs text-ink/40 mt-2">{caption}</p>}
