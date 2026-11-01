@@ -4,6 +4,23 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { BookOpen, Heart, Users, Sun, Headphones, Video, FileText, MessageCircle } from 'lucide-react';
 import AuthModal from '@/components/AuthModal';
+import Reveal from '@/components/Reveal';
+
+// The six feature highlights — rendered as a refined, staggered reveal grid.
+const FEATURES = [
+  { icon: BookOpen, title: 'Bible Reader', tint: 'bg-[#D4A5A5]/10 text-[#D4A5A5]', accent: 'from-[#D4A5A5] to-[#C99595]',
+    desc: 'All 66 books, ready when you are. Move from book to chapter with ease, and let the Word meet you exactly where you are.' },
+  { icon: Headphones, title: 'Audio Bible', tint: 'bg-[#9CAF88]/10 text-[#9CAF88]', accent: 'from-[#9CAF88] to-[#8a9c76]',
+    desc: 'Hear Scripture spoken over you — in the car, on a walk, in the stillness before sleep. Let it settle deep, not just pass by.' },
+  { icon: Sun, title: 'Daily Devotions', tint: 'bg-[#D4A5A5]/10 text-[#D4A5A5]', accent: 'from-[#D4A5A5] to-[#C99595]',
+    desc: "Meet Him first, before the day gets loud. A few honest minutes each morning to anchor your heart in what's true." },
+  { icon: Video, title: 'Sermon Series', tint: 'bg-[#9CAF88]/10 text-[#9CAF88]', accent: 'from-[#9CAF88] to-[#8a9c76]',
+    desc: 'Sit under teaching that goes deep, not just wide. Grow in wisdom through voices poured out for your good.' },
+  { icon: MessageCircle, title: 'Prayer Wall', tint: 'bg-[#D4A5A5]/10 text-[#D4A5A5]', accent: 'from-[#D4A5A5] to-[#C99595]',
+    desc: 'You were never meant to carry it alone. Share what weighs on your heart, and stand with others carrying theirs.' },
+  { icon: FileText, title: 'Personal Notes', tint: 'bg-[#9CAF88]/10 text-[#9CAF88]', accent: 'from-[#9CAF88] to-[#8a9c76]',
+    desc: "Write down what He's showing you. Keep the moments that mattered, so you can look back and remember how far you've come." },
+];
 
 export default function Landing() {
   const [checking, setChecking] = useState(true);
@@ -257,72 +274,27 @@ export default function Landing() {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-              <div className="bg-white/60 backdrop-blur-sm p-8 rounded-2xl border border-[#5A4A4A]/5 hover:shadow-xl transition">
-                <div className="w-12 h-12 rounded-full bg-[#D4A5A5]/10 flex items-center justify-center mb-4">
-                  <BookOpen className="w-6 h-6 text-[#D4A5A5]" strokeWidth={1.5} />
-                </div>
-                <h3 className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-3">Bible Reader</h3>
-                <p className="text-[#5A4A4A]/60 leading-relaxed">
-                  All 66 books, ready when you are. Move from book to chapter with
-                  ease, and let the Word meet you exactly where you are.
-                </p>
-              </div>
-
-              <div className="bg-white/60 backdrop-blur-sm p-8 rounded-2xl border border-[#5A4A4A]/5 hover:shadow-xl transition">
-                <div className="w-12 h-12 rounded-full bg-[#9CAF88]/10 flex items-center justify-center mb-4">
-                  <Headphones className="w-6 h-6 text-[#9CAF88]" strokeWidth={1.5} />
-                </div>
-                <h3 className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-3">Audio Bible</h3>
-                <p className="text-[#5A4A4A]/60 leading-relaxed">
-                  Hear Scripture spoken over you — in the car, on a walk, in the
-                  stillness before sleep. Let it settle deep, not just pass by.
-                </p>
-              </div>
-
-              <div className="bg-white/60 backdrop-blur-sm p-8 rounded-2xl border border-[#5A4A4A]/5 hover:shadow-xl transition">
-                <div className="w-12 h-12 rounded-full bg-[#D4A5A5]/10 flex items-center justify-center mb-4">
-                  <Sun className="w-6 h-6 text-[#D4A5A5]" strokeWidth={1.5} />
-                </div>
-                <h3 className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-3">Daily Devotions</h3>
-                <p className="text-[#5A4A4A]/60 leading-relaxed">
-                  Meet Him first, before the day gets loud. A few honest minutes
-                  each morning to anchor your heart in what's true.
-                </p>
-              </div>
-
-              <div className="bg-white/60 backdrop-blur-sm p-8 rounded-2xl border border-[#5A4A4A]/5 hover:shadow-xl transition">
-                <div className="w-12 h-12 rounded-full bg-[#9CAF88]/10 flex items-center justify-center mb-4">
-                  <Video className="w-6 h-6 text-[#9CAF88]" strokeWidth={1.5} />
-                </div>
-                <h3 className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-3">Sermon Series</h3>
-                <p className="text-[#5A4A4A]/60 leading-relaxed">
-                  Sit under teaching that goes deep, not just wide. Grow in wisdom
-                  through voices poured out for your good.
-                </p>
-              </div>
-
-              <div className="bg-white/60 backdrop-blur-sm p-8 rounded-2xl border border-[#5A4A4A]/5 hover:shadow-xl transition">
-                <div className="w-12 h-12 rounded-full bg-[#D4A5A5]/10 flex items-center justify-center mb-4">
-                  <MessageCircle className="w-6 h-6 text-[#D4A5A5]" strokeWidth={1.5} />
-                </div>
-                <h3 className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-3">Prayer Wall</h3>
-                <p className="text-[#5A4A4A]/60 leading-relaxed">
-                  You were never meant to carry it alone. Share what weighs on your
-                  heart, and stand with others carrying theirs.
-                </p>
-              </div>
-
-              <div className="bg-white/60 backdrop-blur-sm p-8 rounded-2xl border border-[#5A4A4A]/5 hover:shadow-xl transition">
-                <div className="w-12 h-12 rounded-full bg-[#9CAF88]/10 flex items-center justify-center mb-4">
-                  <FileText className="w-6 h-6 text-[#9CAF88]" strokeWidth={1.5} />
-                </div>
-                <h3 className="font-[family-name:var(--font-display)] text-xl text-[#5A4A4A] mb-3">Personal Notes</h3>
-                <p className="text-[#5A4A4A]/60 leading-relaxed">
-                  Write down what He's showing you. Keep the moments that mattered,
-                  so you can look back and remember how far you've come.
-                </p>
-              </div>
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {FEATURES.map((f, i) => {
+                const Icon = f.icon;
+                return (
+                  <Reveal key={f.title} delay={(i % 3) * 120} className="h-full">
+                    <article className="group relative flex h-full flex-col overflow-hidden rounded-2xl border border-[#5A4A4A]/10 bg-[#FCFAF5] p-7 transition-colors duration-300 hover:border-[#D4A5A5]/40">
+                      <span className={`absolute inset-x-0 top-0 h-[3px] origin-left scale-x-0 bg-gradient-to-r ${f.accent} transition-transform duration-500 group-hover:scale-x-100`} />
+                      <div className="mb-5 flex items-center justify-between">
+                        <span className={`flex h-11 w-11 items-center justify-center rounded-xl ${f.tint}`}>
+                          <Icon className="h-5 w-5" strokeWidth={1.5} />
+                        </span>
+                        <span className="font-[family-name:var(--font-display)] text-2xl text-[#5A4A4A]/15 transition-colors duration-300 group-hover:text-[#D4A5A5]/40">
+                          {String(i + 1).padStart(2, '0')}
+                        </span>
+                      </div>
+                      <h3 className="mb-2 font-[family-name:var(--font-display)] text-xl text-[#5A4A4A]">{f.title}</h3>
+                      <p className="leading-relaxed text-[#5A4A4A]/60">{f.desc}</p>
+                    </article>
+                  </Reveal>
+                );
+              })}
             </div>
           </div>
 
@@ -366,7 +338,7 @@ export default function Landing() {
                   your list, but to remind you that you're not carrying this alone.
                 </p>
 
-                <div className="bg-white/80 backdrop-blur-sm p-4 shadow-lg border border-[#5A4A4A]/5">
+                <div className="rounded-2xl border border-[#5A4A4A]/10 bg-[#FCFAF5] p-4">
                   <div className="flex items-center gap-4">
                     <button className="w-14 h-14 rounded-full bg-[#E8DDD5] flex items-center justify-center hover:bg-[#D4A5A5] transition">
                       <svg className="w-6 h-6 text-[#5A4A4A]" fill="currentColor" viewBox="0 0 24 24">
@@ -536,7 +508,7 @@ export default function Landing() {
             </div>
 
             <div className="space-y-12 max-w-4xl mx-auto">
-              <div className="bg-white/80 backdrop-blur-sm p-5 sm:p-8 md:p-12 border border-[#5A4A4A]/5 shadow-lg">
+              <div className="rounded-2xl border border-[#5A4A4A]/10 bg-[#FCFAF5] p-6 sm:p-8 md:p-10">
                 <div className="mb-6">
                   <h3 className="font-[family-name:var(--font-display)] text-2xl text-[#5A4A4A] mb-4">1. Scripture</h3>
                   <p className="text-[#5A4A4A] text-lg leading-relaxed font-medium">
@@ -557,7 +529,7 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="bg-white/80 backdrop-blur-sm p-5 sm:p-8 md:p-12 border border-[#5A4A4A]/5 shadow-lg">
+              <div className="rounded-2xl border border-[#5A4A4A]/10 bg-[#FCFAF5] p-6 sm:p-8 md:p-10">
                 <div className="mb-6">
                   <h3 className="font-[family-name:var(--font-display)] text-2xl text-[#5A4A4A] mb-4">2. Creeds</h3>
                   <p className="text-[#5A4A4A] text-lg leading-relaxed font-medium">
@@ -578,7 +550,7 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="bg-white/80 backdrop-blur-sm p-5 sm:p-8 md:p-12 border border-[#5A4A4A]/5 shadow-lg">
+              <div className="rounded-2xl border border-[#5A4A4A]/10 bg-[#FCFAF5] p-6 sm:p-8 md:p-10">
                 <div className="mb-6">
                   <h3 className="font-[family-name:var(--font-display)] text-2xl text-[#5A4A4A] mb-4">3. Many Sources, One Stream</h3>
                   <p className="text-[#5A4A4A] text-lg leading-relaxed font-medium">
@@ -597,7 +569,7 @@ export default function Landing() {
                 </div>
               </div>
 
-              <div className="bg-white/80 backdrop-blur-sm p-5 sm:p-8 md:p-12 border border-[#5A4A4A]/5 shadow-lg">
+              <div className="rounded-2xl border border-[#5A4A4A]/10 bg-[#FCFAF5] p-6 sm:p-8 md:p-10">
                 <div className="mb-6">
                   <h3 className="font-[family-name:var(--font-display)] text-2xl text-[#5A4A4A] mb-4">4. Guided Experiences</h3>
                   <p className="text-[#5A4A4A] text-lg leading-relaxed font-medium">
