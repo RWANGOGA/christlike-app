@@ -1,6 +1,6 @@
 # backend/models.py
 import uuid as _uuid
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float, UniqueConstraint, JSON
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
@@ -31,6 +31,7 @@ class User(Base):
     notes = relationship("UserNote", back_populates="user")
     prayer_requests = relationship("PrayerRequest", back_populates="user")
     highlights = relationship("VerseHighlight", back_populates="user")
+    bible_lessons = relationship("BibleLesson", back_populates="user", cascade="all, delete-orphan")
     chat_messages = relationship("ChatMessage", back_populates="sender")
     testimonies = relationship("Testimony", back_populates="user")
     uploaded_songs = relationship("Song", back_populates="uploader")
@@ -192,6 +193,35 @@ class VerseHighlight(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     user = relationship("User", back_populates="highlights")
+
+class BibleLesson(Base):
+    """A lesson drawn from one chapter section, with connections to other
+    books. Created as a draft; the reader accepts (keeps) or discards it."""
+    __tablename__ = "bible_lessons"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    translation = Column(String(20), nullable=False, default="BSB")
+    book_id = Column(String(10), nullable=False)
+    chapter = Column(Integer, nullable=False)
+    verse_start = Column(Integer, nullable=False)
+    verse_end = Column(Integer, nullable=False)
+    key_verse = Column(Integer, nullable=True)
+    key_verse_text = Column(Text, nullable=True)
+    title = Column(String(255), nullable=False)
+    summary = Column(Text, nullable=True)
+    explanation = Column(Text, nullable=True)
+    application = Column(Text, nullable=True)
+    reflection_question = Column(Text, nullable=True)
+    prayer = Column(Text, nullable=True)
+    connections = Column(JSON, nullable=False, default=list)  # [{reference, book_id, chapter, verse_start, verse_end, text, why, score}]
+    source = Column(String(10), nullable=False, default="study")   # 'ai' | 'study'
+    status = Column(String(10), nullable=False, default="draft", index=True)  # 'draft' | 'accepted'
+    note = Column(Text, nullable=True)   # the reader's own reflection
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+
+    user = relationship("User", back_populates="bible_lessons")
 
 class UserNote(Base):
     __tablename__ = "user_notes"

@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import Link from 'next/link';
-import { Home, BookOpen, Sun, Mic, Lightbulb, Heart, LogOut, Settings, FileText, Menu, X, MessageCircle, Music2, Sparkles, Highlighter } from 'lucide-react';
+import { Home, BookOpen, Sun, Mic, Lightbulb, Heart, LogOut, Settings, FileText, Menu, X, MessageCircle, Music2, Sparkles, Highlighter, GraduationCap } from 'lucide-react';
 import { usePathname, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 
@@ -20,6 +20,7 @@ export default function Sidebar() {
     { href: '/facts', label: 'Facts for Faith', icon: Lightbulb },
     { href: '/prayer', label: 'Prayer Wall', icon: Heart },
     { href: '/highlights', label: 'My Highlights', icon: Highlighter },
+    { href: '/lessons', label: 'My Lessons', icon: GraduationCap },
     { href: '/notes', label: 'My Notes', icon: FileText },
     { href: '/leaderboard', label: 'Leaderboard', icon: Heart },
     { href: '/chat', label: 'Community Chat', icon: MessageCircle },

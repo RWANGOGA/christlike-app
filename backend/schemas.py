@@ -259,3 +259,30 @@ class SongUpdate(BaseModel):
         if v is not None and v not in SONG_GENRES:
             raise ValueError(f"genre must be one of {sorted(SONG_GENRES)}")
         return v
+
+
+# ==================== BIBLE LESSONS ====================
+class LessonGenerateRequest(BaseModel):
+    translation: str = "BSB"
+    book_id: str
+    chapter: int
+
+    @field_validator("translation")
+    @classmethod
+    def translation_allowed(cls, v: str) -> str:
+        v = (v or "BSB").strip().upper()
+        if v not in {"BSB", "KJV"}:
+            raise ValueError("translation must be BSB or KJV")
+        return v
+
+class LessonUpdate(BaseModel):
+    status: Optional[str] = None   # 'accepted' | 'draft'
+    title: Optional[str] = None
+    note: Optional[str] = None
+
+    @field_validator("status")
+    @classmethod
+    def status_allowed(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in {"accepted", "draft"}:
+            raise ValueError("status must be 'accepted' or 'draft'")
+        return v

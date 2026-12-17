@@ -23,7 +23,7 @@ from models import (
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
     UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile,
-    PrayerIntercession, Testimony, Song, SongFavorite
+    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson
 )
 from schemas import (
     UserCreate, UserLogin, Token, UserResponse,
@@ -33,7 +33,8 @@ from schemas import (
     PaginatedResponse, PaginationParams, ProgressUpdate,
     UserNoteCreate, UserNoteUpdate, ChatMessageIn,
     VerseHighlightCreate, VerseHighlightUpdate, PrayerAnswerUpdate,
-    TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate
+    TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate,
+    LessonGenerateRequest, LessonUpdate,
 )
 from auth import (
     verify_password,
@@ -47,6 +48,7 @@ from config import settings
 from logging_middleware import RequestLoggingMiddleware
 from rate_limit import RateLimitMiddleware, rate_limiter, parse_rate
 import bible
+import lessons as lesson_engine
 from chat import manager, UPLOAD_DIR, ALLOWED_EXTENSIONS, active_connections, cleanup_expired_files, is_expired
 
 logger = logging.getLogger("christlike.api")
@@ -387,6 +389,122 @@ def list_my_highlights(
         "page": page,
         "page_size": page_size,
     }
+
+# ==================== BIBLE LESSONS ====================
+# Lessons drawn from one chapter, connected to other books via real cross
+# references (see lessons.py). Generated as drafts; the reader reviews them
+# and accepts (keeps) or discards each one.
+LESSON_FIELDS = (
+    "id", "translation", "book_id", "chapter", "verse_start", "verse_end", "key_verse",
+    "key_verse_text", "title", "summary", "explanation", "application",
+    "reflection_question", "prayer", "connections", "source", "status", "note",
+)
+
+def _lesson_dict(lesson: BibleLesson) -> dict:
+    out = {f: getattr(lesson, f) for f in LESSON_FIELDS}
+    out["created_at"] = lesson.created_at.isoformat() if lesson.created_at else None
+    out["accepted_at"] = lesson.accepted_at.isoformat() if lesson.accepted_at else None
+    return out
+
+def _own_lesson(lesson_id: int, user: User, db: Session) -> BibleLesson:
+    lesson = db.query(BibleLesson).filter(BibleLesson.id == lesson_id, BibleLesson.user_id == user.id).first()
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Lesson not found")
+    return lesson
+
+@app.post("/api/bible/lessons/generate")
+async def generate_chapter_lessons(
+    data: LessonGenerateRequest,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Build fresh draft lessons for a chapter. Replaces this chapter's old
+    drafts; lessons you already accepted are kept."""
+    book_id = bible.normalize_book(data.book_id)
+    chapter = bible.validate_chapter(data.chapter)
+    if not rate_limiter.is_allowed(f"lessons:{current_user.id}", settings.LESSONS_PER_HOUR, 3600):
+        raise HTTPException(status_code=429, detail="You've generated a lot of lessons this hour. Please try again later.")
+
+    drafts = await lesson_engine.generate_lessons(data.translation, book_id, chapter)
+
+    chapter_filter = (
+        BibleLesson.user_id == current_user.id,
+        BibleLesson.translation == data.translation,
+        BibleLesson.book_id == book_id,
+        BibleLesson.chapter == chapter,
+    )
+    db.query(BibleLesson).filter(*chapter_filter, BibleLesson.status == "draft").delete(synchronize_session=False)
+    for d in drafts:
+        db.add(BibleLesson(
+            user_id=current_user.id, translation=data.translation, book_id=book_id, chapter=chapter,
+            verse_start=d["verse_start"], verse_end=d["verse_end"], key_verse=d["key_verse"],
+            key_verse_text=d["key_verse_text"], title=d["title"][:255], summary=d["summary"],
+            explanation=d["explanation"], application=d["application"],
+            reflection_question=d["reflection_question"], prayer=d["prayer"],
+            connections=d["connections"], source=d["source"], status="draft",
+        ))
+    db.commit()
+    rows = db.query(BibleLesson).filter(*chapter_filter).order_by(BibleLesson.verse_start, BibleLesson.id).all()
+    return {"items": [_lesson_dict(r) for r in rows], "ai": any(d["source"] == "ai" for d in drafts)}
+
+@app.get("/api/bible/lessons")
+def get_chapter_lessons(
+    book: str, chapter: int, translation: str = BIBLE_TRANSLATION,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Your lessons (drafts and accepted) for one chapter."""
+    rows = db.query(BibleLesson).filter(
+        BibleLesson.user_id == current_user.id,
+        BibleLesson.translation == bible.normalize_translation(translation),
+        BibleLesson.book_id == bible.normalize_book(book),
+        BibleLesson.chapter == chapter,
+    ).order_by(BibleLesson.verse_start, BibleLesson.id).all()
+    return {"items": [_lesson_dict(r) for r in rows]}
+
+@app.get("/api/bible/lessons/mine")
+def list_my_lessons(
+    status: str = "accepted", page: int = 1, page_size: int = 20,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Your saved lesson library (accepted lessons by default), newest first."""
+    page = max(1, page)
+    page_size = min(max(1, page_size), 100)
+    query = db.query(BibleLesson).filter(BibleLesson.user_id == current_user.id)
+    if status in ("accepted", "draft"):
+        query = query.filter(BibleLesson.status == status)
+    total = query.count()
+    rows = (
+        query.order_by(sql_func.coalesce(BibleLesson.accepted_at, BibleLesson.created_at).desc(), BibleLesson.id.desc())
+        .offset((page - 1) * page_size).limit(page_size).all()
+    )
+    return {"items": [_lesson_dict(r) for r in rows], "total": total, "page": page, "page_size": page_size}
+
+@app.patch("/api/bible/lessons/{lesson_id}")
+def update_lesson(
+    lesson_id: int, data: LessonUpdate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Accept a draft (keep it), move it back to drafts, rename it, or add your note."""
+    lesson = _own_lesson(lesson_id, current_user, db)
+    if data.status is not None and data.status != lesson.status:
+        lesson.status = data.status
+        lesson.accepted_at = datetime.now(timezone.utc) if data.status == "accepted" else None
+    if data.title is not None and data.title.strip():
+        lesson.title = data.title.strip()[:255]
+    if data.note is not None:
+        lesson.note = data.note.strip() or None
+    db.commit()
+    db.refresh(lesson)
+    return _lesson_dict(lesson)
+
+@app.delete("/api/bible/lessons/{lesson_id}")
+def discard_lesson(
+    lesson_id: int,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    lesson = _own_lesson(lesson_id, current_user, db)
+    db.delete(lesson)
+    db.commit()
+    return {"message": "Lesson discarded"}
 
 # ==================== CONTENT ENDPOINTS ====================
 @app.get("/api/categories")

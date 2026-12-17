@@ -11,7 +11,8 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 | Area | What it does |
 |---|---|
 | **Bible reader** (`/bible`) | BSB and KJV text, chapter navigation across books, deep links (`/bible?book=JHN&chapter=3&verse=16&translation=KJV`) |
-| **Listening** | KJV narrator recordings, or browser text-to-speech for any translation; speed, sleep timer, auto-advance, lock-screen controls |
+| **Listening** | KJV narrator recordings, or browser text-to-speech for any translation; speed, sleep timer, lock-screen controls. Playback stays in the chapter you chose and asks before moving on (auto-continue is an opt-in setting) |
+| **Chapter lessons** | Lessons drawn from the chapter you're reading, each linked to related passages in other books. Review the drafts, then accept or discard each one; kept lessons live in `/lessons` with your own reflection |
 | **Highlights & notes** | Six marker colours over any verse range, with a note; one highlight per verse (a new one replaces what it overlaps); browse them all at `/highlights` |
 | **Devotions, sermons, facts** | Admin-published content; devotions can be marked read |
 | **Prayer wall** | Anonymous or named requests, one "I prayed" per person, mark answered with a praise note |
@@ -27,7 +28,19 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 - **Translations:** `BSB` (Berean Standard Bible, default) and `KJV`. The choice is remembered per browser.
 - **Narrator audio is KJV.** Choosing *Narrator* switches the text to KJV so what you hear matches what you read. *Speech* (text-to-speech) reads whichever translation is on screen.
 - The narrator host is set by `NEXT_PUBLIC_BIBLE_AUDIO_BASE_URL`. If a recording is missing or the host is down, playback falls back to text-to-speech.
+- **End of chapter:** listening stops at the end of the chapter you picked and shows *"You finished John 3. Continue to John 4?"*. Turn on *Continue to the next chapter automatically* in playback settings to skip the question.
 - **Highlights** are stored by reference (translation + book + chapter + verse range), so BSB and KJV highlights are kept separately.
+
+## Chapter lessons
+
+Open a chapter, scroll below the text and tap **Create lessons** (`backend/lessons.py`):
+
+1. The chapter is split into its sections, using the translation's own headings (e.g. *Jesus and Nicodemus*, *For God So Loved the World*). Chapters without headings, such as KJV, are split into even passages, up to 5 lessons.
+2. For each section the backend picks the most-voted [OpenBible.info cross references](https://www.openbible.info/labs/cross-references/) that point to **other** chapters and books. It spreads them across books (at most 2 per book) and fetches their real verse text. The verse most referenced elsewhere becomes the key verse.
+3. **With `GROQ_API_KEY` set**, an AI writes each lesson: summary, explanation, how each connection relates, application, a reflection question and a prayer. It may only cite the cross references it was given; any other reference is thrown away. **Without a key**, or if the AI call fails, you still get study lessons built from the same headings, key verses and connections.
+4. Lessons are saved as **drafts**. Review each one and **Accept & keep** or **Discard** it. Generating again replaces drafts but never touches lessons you kept. Kept lessons appear under **Kept** in the reader and on **My Lessons** (`/lessons`), where you can add your own reflection.
+
+Each user can generate lessons 10 times per hour (`LESSONS_PER_HOUR`).
 
 ---
 
@@ -92,6 +105,9 @@ All secrets live in `.env` (git-ignored). See [`.env.example`](.env.example) and
 | `ADMIN_BOOTSTRAP_SECRET` | Optional. Empty disables the bootstrap endpoint. |
 | `BIBLE_API_BASE_URL`, `BIBLE_CACHE_TTL_SECONDS`, `BIBLE_CACHE_MAX_CHAPTERS` | Bible proxy and cache. |
 | `RUN_MIGRATIONS_ON_STARTUP` | Apply pending database migrations when the server starts (default `true`). |
+| `GROQ_API_KEY` | Optional. Enables AI-written chapter lessons (get one at console.groq.com). |
+| `GROQ_MODEL` | Groq model for lessons (default `llama-3.3-70b-versatile`). |
+| `LESSONS_PER_HOUR` | Lesson generations per user per hour (default 10). |
 | `PASSWORD_RESET_TTL_MINUTES` | Reset-link lifetime (default 60). |
 | `BREVO_API_KEY`, `MAIL_FROM` | Password-reset emails. |
 | `CLOUDINARY_*` | Media uploads. Without them the UI falls back to pasting links. |
@@ -121,7 +137,8 @@ All secrets live in `.env` (git-ignored). See [`.env.example`](.env.example) and
 ```
 backend/
   main.py            all API routes
-  bible.py           Bible text proxy + cache (helloao)
+  bible.py           Bible text, headings + cross references proxy and cache (helloao)
+  lessons.py         chapter lesson engine (cross references + optional Groq)
   models.py          SQLAlchemy models
   schemas.py         request/response models
   auth.py            JWT login, password hashing
@@ -146,8 +163,8 @@ pip install -r requirements.txt pytest
 python -m pytest -q test_app.py
 ```
 
-The suite uses a throw-away SQLite database and mocks the Bible API, so it needs no network or Postgres.
+The suite uses a throw-away SQLite database and mocks the Bible API and Groq, so it needs no network, API keys or Postgres.
 
 ## Credits
 
-Bible text: Berean Standard Bible (public domain) and King James Version, via [bible.helloao.org](https://bible.helloao.org). Narrator audio: public-domain KJV recordings.
+Bible text: Berean Standard Bible (public domain) and King James Version, via [bible.helloao.org](https://bible.helloao.org). Cross references: [OpenBible.info](https://www.openbible.info/labs/cross-references/) (CC BY 4.0). Narrator audio: public-domain KJV recordings.

@@ -16,6 +16,7 @@ export const APP_ROUTES = [
   '/music',
   '/testimonies',
   '/highlights',
+  '/lessons',
   '/reset-password',
 ] as const;
 

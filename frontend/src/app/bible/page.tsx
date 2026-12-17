@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Sidebar from '@/components/Sidebar';
+import ChapterLessons from '@/components/ChapterLessons';
 import {
   BookOpen, Play, Pause, Square, Volume2, Settings2, ChevronDown,
   StickyNote, Trash2, Moon, SkipBack, SkipForward, Headphones,
@@ -15,6 +16,7 @@ const TRANSLATIONS: { id: Translation; label: string }[] = [
   { id: 'KJV', label: 'KJV' },
 ];
 const TRANSLATION_KEY = 'bible:translation';
+const AUTO_CONTINUE_KEY = 'bible:autoContinue';
 const readSavedTranslation = (): Translation => {
   try {
     return localStorage.getItem(TRANSLATION_KEY) === 'KJV' ? 'KJV' : 'BSB';
@@ -108,6 +110,10 @@ export default function BibleReader() {
   const [audioDuration, setAudioDuration] = useState(0);
   const [sleepMin, setSleepMin] = useState<number | null>(null);
   const [toast, setToast] = useState('');
+  // Playback stays inside the chapter you chose. When it ends we ask before
+  // moving on, unless the reader opted into auto-continue in settings.
+  const [autoContinue, setAutoContinue] = useState(false);
+  const [chapterDone, setChapterDone] = useState(false);
 
   const synth = useRef<SpeechSynthesis | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -121,6 +127,8 @@ export default function BibleReader() {
   const jumpVerseRef = useRef<number | null>(null); // verse to scroll to after a /highlights jump link
   // Latest stepChapter for audio callbacks (onend/onEnded) created on older renders.
   const stepChapterRef = useRef<(delta: number) => boolean>(() => false);
+  const autoContinueRef = useRef(false);
+  useEffect(() => { autoContinueRef.current = autoContinue; }, [autoContinue]);
   useEffect(() => { versesRef.current = verses; }, [verses]);
   useEffect(() => { voiceRef.current = selectedVoice; }, [selectedVoice]);
   useEffect(() => { rateRef.current = speechRate; }, [speechRate]);
@@ -156,6 +164,7 @@ export default function BibleReader() {
     const initial: Translation = linked === 'KJV' || linked === 'BSB' ? linked : readSavedTranslation();
     setTranslation(initial);
     setMode(initial === 'KJV' ? 'narrator' : 'tts');
+    try { setAutoContinue(localStorage.getItem(AUTO_CONTINUE_KEY) === '1'); } catch {}
     const b = params.get('book');
     const c = params.get('chapter');
     if (!b || !c) return;
@@ -187,6 +196,7 @@ export default function BibleReader() {
     const fetchChapter = async () => {
       setLoading(true);
       setError('');
+      setChapterDone(false);
       setVerses([]);
       setSelStart(null);
       setSelEnd(null);
@@ -281,6 +291,39 @@ export default function BibleReader() {
   }, [selectedBookId, chapter, books]);
   useEffect(() => { stepChapterRef.current = stepChapter; }, [stepChapter]);
 
+  // Where "next chapter" would go, for the end-of-chapter prompt.
+  const nextChapterLabel = (): string | null => {
+    if (!selectedBookId || chapter === null || books.length === 0) return null;
+    const idx = books.findIndex((b) => b.bookid === selectedBookId);
+    if (idx < 0) return null;
+    if (chapter < books[idx].chapters) return `${books[idx].name} ${chapter + 1}`;
+    return idx + 1 < books.length ? `${books[idx + 1].name} 1` : null;
+  };
+
+  // Called by both the narrator and text-to-speech when the chapter ends.
+  const onChapterFinished = () => {
+    stopAllAudio();
+    if (autoContinueRef.current) {
+      if (stepChapterRef.current(1)) resumeAfterLoad.current = true;
+      return;
+    }
+    setChapterDone(true);
+  };
+
+  const continueToNextChapter = () => {
+    setChapterDone(false);
+    if (stepChapterRef.current(1)) resumeAfterLoad.current = true;
+  };
+
+  const onChapterFinishedRef = useRef(onChapterFinished);
+  useEffect(() => { onChapterFinishedRef.current = onChapterFinished; });
+
+  const toggleAutoContinue = () => {
+    const next = !autoContinue;
+    setAutoContinue(next);
+    try { localStorage.setItem(AUTO_CONTINUE_KEY, next ? '1' : '0'); } catch {}
+  };
+
   // ---------- translation / audio mode ----------
   const changeTranslation = (t: Translation) => {
     if (t === translation) return;
@@ -324,10 +367,7 @@ export default function BibleReader() {
       if (i < list.length - 1) {
         setCurrentVerseIndex(i + 1);
       } else {
-        // Chapter finished: keep going in the next chapter, exactly like the
-        // narrator does. The sleep timer stops playback on its own schedule.
-        setIsPlaying(false);
-        if (stepChapterRef.current(1)) resumeAfterLoad.current = true;
+        onChapterFinishedRef.current();
       }
     };
     synth.current.speak(utteranceRef.current);
@@ -351,6 +391,7 @@ export default function BibleReader() {
   };
 
   const handlePlayPause = () => {
+    setChapterDone(false);
     if (isPlaying) {
       if (mode === 'narrator') audioRef.current?.pause();
       else synth.current?.pause();
@@ -743,6 +784,25 @@ export default function BibleReader() {
               )}
             </div>
 
+            {chapterDone && (
+              <div className="mt-4 rounded-xl bg-white border border-gold/30 p-4 flex flex-col sm:flex-row sm:items-center gap-3" role="status">
+                <p className="text-sm text-ink flex-1">
+                  You finished <span className="font-medium">{selectedBook?.name} {chapter}</span>.
+                  {nextChapterLabel() ? <> Continue to <span className="font-medium">{nextChapterLabel()}</span>?</> : ' You have reached the end of the Bible.'}
+                </p>
+                <div className="flex gap-2">
+                  {nextChapterLabel() && (
+                    <button onClick={continueToNextChapter} className="px-4 py-2 rounded-lg bg-gold text-night text-sm font-semibold hover:bg-gold/90 transition">
+                      Continue
+                    </button>
+                  )}
+                  <button onClick={() => setChapterDone(false)} className="px-4 py-2 rounded-lg bg-ink/10 text-ink text-sm font-medium hover:bg-ink/20 transition">
+                    Stop here
+                  </button>
+                </div>
+              </div>
+            )}
+
             {showSettings && (
               <div className="mt-4 pt-4 border-t border-ink/10 space-y-4">
                 <div>
@@ -789,6 +849,22 @@ export default function BibleReader() {
                     )}
                   </div>
                 </div>
+
+                <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <span>
+                    <span className="text-xs font-medium text-ink/70 block">Continue to the next chapter automatically</span>
+                    <span className="text-xs text-ink/45">Off: listening stops at the end of the chapter you chose and asks first.</span>
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoContinue}
+                    onClick={toggleAutoContinue}
+                    className={`relative w-10 h-6 rounded-full transition flex-shrink-0 ${autoContinue ? 'bg-gold' : 'bg-ink/15'}`}
+                  >
+                    <span className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow transition-all ${autoContinue ? 'left-5' : 'left-1'}`} />
+                  </button>
+                </label>
 
                 {mode === 'tts' && (
                   <div>
@@ -924,6 +1000,20 @@ export default function BibleReader() {
           )}
         </div>
 
+        {/* Lessons drawn from this chapter, linked to the rest of Scripture */}
+        {selectedBook && chapter !== null && verses.length > 0 && !loading && (
+          <ChapterLessons
+            key={`${translation}-${selectedBook.bookid}-${chapter}`}
+            translation={translation}
+            bookId={selectedBook.bookid}
+            bookName={selectedBook.name}
+            chapter={chapter}
+            onJumpToVerse={(v) =>
+              document.getElementById(`v-${v}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            }
+          />
+        )}
+
         {/* narrator element (kept mounted for the whole session) */}
         <audio
           ref={audioRef}
@@ -933,10 +1023,7 @@ export default function BibleReader() {
           onLoadedMetadata={(e) => setAudioDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
-          onEnded={() => {
-            setIsPlaying(false);
-            if (stepChapterRef.current(1)) resumeAfterLoad.current = true;
-          }}
+          onEnded={() => onChapterFinishedRef.current()}
           onError={() => {
             // removeAttribute('src') also fires error — ignore that case
             if (!audioRef.current?.getAttribute('src')) return;

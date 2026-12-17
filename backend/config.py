@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     BIBLE_CACHE_MAX_CHAPTERS: int = 2000
     BIBLE_CACHE_TTL_SECONDS: int = 7 * 24 * 3600
 
+    # Chapter lessons. Without GROQ_API_KEY, lessons are built from section
+    # headings + cross references only (no AI text).
+    GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+    LESSONS_PER_HOUR: int = 10  # generations per user per hour
+
     PASSWORD_RESET_TTL_MINUTES: int = 60
 
     CHAT_UPLOAD_DIR: str = "/tmp/chat_uploads"

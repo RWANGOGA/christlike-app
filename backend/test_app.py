@@ -714,3 +714,169 @@ def test_leaderboard_total_counts_all_opted_in_users():
     db.close()
     data = client.get("/api/leaderboard?page=1&page_size=2").json()
     assert len(data["items"]) == 2 and data["total"] == 3 and data["pages"] == 2
+
+
+# ==================== CHAPTER LESSONS ====================
+import lessons as lessons_module
+from models import BibleLesson
+
+
+def _fake_helloao():
+    """Minimal helloao: books, chapters (with headings) and cross references."""
+    def verses(n, word):
+        return [{"type": "verse", "number": i, "content": [f"{word} verse {i}."]} for i in range(1, n + 1)]
+
+    jhn3 = [{"type": "heading", "content": ["Jesus and Nicodemus"]}] + verses(8, "John3")[:8]
+    jhn3.insert(7, {"type": "heading", "content": ["For God So Loved the World"]})  # before v7
+    chapters = {
+        "/BSB/JHN/3.json": jhn3,
+        "/BSB/ROM/5.json": verses(10, "Romans5"),
+        "/BSB/ROM/6.json": verses(10, "Romans6"),
+        "/BSB/ROM/8.json": verses(10, "Romans8"),
+        "/BSB/EPH/2.json": verses(10, "Ephesians2"),
+        "/BSB/NUM/21.json": verses(10, "Numbers21"),
+    }
+    xref = {"dataset": "open-cross-ref", "book": "JHN", "chapter": {"number": 3, "content": [
+        {"verse": 3, "references": [
+            {"book": "JHN", "chapter": 3, "verse": 5, "score": 90},          # same chapter: excluded
+            {"book": "ROM", "chapter": 6, "verse": 4, "score": 40},
+            {"book": "ROM", "chapter": 8, "verse": 1, "score": 30},
+            {"book": "ROM", "chapter": 5, "verse": 1, "score": 20},           # 3rd Romans: over book limit
+        ]},
+        {"verse": 7, "references": [
+            {"book": "ROM", "chapter": 5, "verse": 8, "endVerse": 9, "score": 80},
+            {"book": "EPH", "chapter": 2, "verse": 4, "endVerse": 9, "score": 50},  # capped to 3 verses
+            {"book": "NUM", "chapter": 21, "verse": 9, "score": 10},
+        ]},
+    ]}}
+    books = {"books": [
+        {"id": b, "commonName": n, "numberOfChapters": c}
+        for b, n, c in [("NUM", "Numbers", 36), ("JHN", "John", 21), ("ROM", "Romans", 16), ("EPH", "Ephesians", 6)]
+    ]}
+
+    async def fetch(path):
+        if path.endswith("books.json"):
+            return books
+        if path.startswith("/d/open-cross-ref/"):
+            return xref
+        if path in chapters:
+            return {"chapter": {"content": chapters[path]}}
+        raise HTTPException(status_code=404, detail="Not found")
+    return fetch
+
+
+def test_lessons_study_mode_are_grounded_and_reviewable():
+    bible_module.cache.clear()
+    ha = _hdr(_make_user("les1@example.com", "les1"))
+    hb = _hdr(_make_user("les2@example.com", "les2"))
+    with patch.object(bible_module, "_fetch_json", _fake_helloao()), patch.object(settings, "GROQ_API_KEY", ""):
+        resp = client.post("/api/bible/lessons/generate", json={"book_id": "jhn", "chapter": 3}, headers=ha)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        items = body["items"]
+        assert body["ai"] is False
+        assert [l["title"] for l in items] == ["Jesus and Nicodemus", "For God So Loved the World"]
+        assert all(l["status"] == "draft" and l["source"] == "study" for l in items)
+        first, second = items
+        assert (first["verse_start"], first["verse_end"], second["verse_start"]) == (1, 6, 7)
+        refs1 = [c["reference"] for c in first["connections"]]
+        assert refs1 == ["Romans 6:4", "Romans 8:1"]            # same chapter dropped, max 2 per book
+        assert first["key_verse"] == 3
+        eph = next(c for c in second["connections"] if c["book_id"] == "EPH")
+        assert eph["reference"] == "Ephesians 2:4\u20136" and eph["text"].count("verse") == 3
+        assert second["connections"][0]["text"] == "Romans5 verse 8. Romans5 verse 9."
+        assert all(l["reflection_question"] for l in items)
+
+        # accept one, discard the other
+        acc = client.patch(f"/api/bible/lessons/{first['id']}", json={"status": "accepted", "note": "Born again"}, headers=ha)
+        assert acc.status_code == 200 and acc.json()["status"] == "accepted" and acc.json()["accepted_at"]
+        assert client.patch(f"/api/bible/lessons/{first['id']}", json={"status": "bogus"}, headers=ha).status_code == 422
+        assert client.delete(f"/api/bible/lessons/{second['id']}", headers=ha).status_code == 200
+
+        # other users can't see or touch them
+        assert client.patch(f"/api/bible/lessons/{first['id']}", json={"status": "draft"}, headers=hb).status_code == 404
+        assert client.get("/api/bible/lessons/mine", headers=hb).json()["total"] == 0
+
+        # regenerating replaces drafts but keeps accepted lessons
+        again = client.post("/api/bible/lessons/generate", json={"book_id": "JHN", "chapter": 3}, headers=ha).json()["items"]
+        assert sum(l["status"] == "accepted" for l in again) == 1 and sum(l["status"] == "draft" for l in again) == 2
+        again = client.post("/api/bible/lessons/generate", json={"book_id": "JHN", "chapter": 3}, headers=ha).json()["items"]
+        assert len(again) == 3
+
+        mine = client.get("/api/bible/lessons/mine", headers=ha).json()
+        assert mine["total"] == 1 and mine["items"][0]["note"] == "Born again"
+        chapter_list = client.get("/api/bible/lessons?book=JHN&chapter=3", headers=ha).json()["items"]
+        assert len(chapter_list) == 3
+
+        assert client.post("/api/bible/lessons/generate", json={"book_id": "JHN", "chapter": 3}).status_code == 401
+        assert client.post("/api/bible/lessons/generate", json={"book_id": "XX!", "chapter": 3}, headers=ha).status_code == 400
+    bible_module.cache.clear()
+
+
+def test_lessons_ai_text_cannot_invent_references():
+    bible_module.cache.clear()
+    h = _hdr(_make_user("les3@example.com", "les3"))
+    seen = {}
+
+    async def fake_ai(translation, chapter, plan):
+        seen["ids"] = [c["id"] for s in plan["sections"] for c in s["candidates"]]
+        first_id = plan["sections"][0]["candidates"][0]["id"]
+        return [
+            {"section": 0, "title": "Born from above", "summary": "Jesus teaches Nicodemus.",
+             "explanation": "New birth is God's work.", "application": "Trust him.",
+             "reflection_question": "What does new birth mean?", "prayer": "Lord, renew me.",
+             "connections": [{"id": first_id, "why": "Both describe new life."},
+                             {"id": "C999", "why": "invented"}, {"id": first_id, "why": "duplicate"}]},
+            {"section": 7, "title": "out of range"},
+            "garbage",
+        ]
+
+    with patch.object(bible_module, "_fetch_json", _fake_helloao()), patch.object(lessons_module, "_ai_lessons", fake_ai):
+        body = client.post("/api/bible/lessons/generate", json={"book_id": "JHN", "chapter": 3}, headers=h).json()
+    first, second = body["items"]
+    assert body["ai"] is True
+    assert first["source"] == "ai" and first["title"] == "Born from above" and first["prayer"] == "Lord, renew me."
+    assert [c["why"] for c in first["connections"]] == ["Both describe new life."]
+    assert second["source"] == "study"   # the AI skipped it, so the grounded version stays
+    bible_module.cache.clear()
+
+
+def test_lessons_without_headings_split_into_passages():
+    sections = [{"heading": None, "verse_start": 1, "verse_end": 31}]
+    verses = [{"verse": i} for i in range(1, 32)]
+    plan = lessons_module._plan_sections(sections, verses)
+    assert len(plan) == 4 and plan[0]["verse_start"] == 1 and plan[-1]["verse_end"] == 31
+    many = [{"heading": f"H{i}", "verse_start": i * 3 + 1, "verse_end": i * 3 + 3} for i in range(9)]
+    merged = lessons_module._plan_sections(many, [{"verse": 27}])
+    assert len(merged) == 5 and merged[0]["verse_start"] == 1 and merged[-1]["verse_end"] == 27
+
+
+def test_groq_request_and_parsing():
+    import httpx as _httpx, json as _json
+    captured = {}
+
+    def handler(request):
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers["authorization"]
+        captured["body"] = _json.loads(request.content)
+        content = _json.dumps({"lessons": [{"section": 0, "title": "T"}]})
+        return _httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    real_client = _httpx.AsyncClient
+    plan = {"book_name": "John", "verses": [{"verse": 1, "text": "In the beginning"}],
+            "sections": [{"verse_start": 1, "verse_end": 1, "headings": [], "key_verse": 1,
+                          "candidates": [{"id": "C1", "reference": "Genesis 1:1", "text": "In the beginning God"}]}]}
+    with patch.object(settings, "GROQ_API_KEY", "gsk_test"), \
+         patch.object(lessons_module.httpx, "AsyncClient", lambda **kw: real_client(transport=_httpx.MockTransport(handler), **kw)):
+        result = asyncio.run(lessons_module._ai_lessons("BSB", 1, plan))
+    assert result == [{"section": 0, "title": "T"}]
+    assert captured["url"].endswith("/openai/v1/chat/completions")
+    assert captured["auth"] == "Bearer gsk_test"
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+    assert "Genesis 1:1" in captured["body"]["messages"][1]["content"]
+
+    def failing(request):
+        return _httpx.Response(500)
+    with patch.object(settings, "GROQ_API_KEY", "gsk_test"), \
+         patch.object(lessons_module.httpx, "AsyncClient", lambda **kw: real_client(transport=_httpx.MockTransport(failing), **kw)):
+        assert asyncio.run(lessons_module._ai_lessons("BSB", 1, plan)) is None
