@@ -1059,3 +1059,140 @@ def test_server_errors_keep_cors_headers_and_json():
     assert resp.json()["detail"].startswith("Something went wrong")
     health = client.get("/health").json()
     assert "database" in health and "state" in health["database"]
+
+
+# ==================== CHAT: MULTI-TAB, PRESENCE, REPLIES, REACTIONS ====================
+def _uid(email):
+    db = TestingSessionLocal()
+    uid = db.query(User).filter(User.email == email).first().id
+    db.close()
+    return uid
+
+
+def test_chat_two_tabs_stay_connected_and_both_get_messages():
+    token = _make_user("tabs@example.com", "tabs")
+    uid = _uid("tabs@example.com")
+    with client.websocket_connect(f"/ws/chat/{uid}?token={token}") as tab1:
+        _drain_until(tab1, lambda f: f.get("type") == "system")
+        with client.websocket_connect(f"/ws/chat/{uid}?token={token}") as tab2:
+            hello = _drain_until(tab2, lambda f: f.get("type") == "system")
+            assert any(u["user_id"] == uid for u in hello["online"])
+            tab2.send_json({"content": "from tab two"})
+            got2 = _drain_until(tab2, lambda f: f.get("type") == "chat_message")
+            got1 = _drain_until(tab1, lambda f: f.get("type") == "chat_message")
+            assert got1["id"] == got2["id"] and got1["content"] == "from tab two"
+        # closing one tab keeps the user online
+        assert uid in active_connections
+    assert uid not in active_connections
+
+
+@pytest.fixture
+def live_server():
+    """The real app on a real uvicorn server (one event loop, like production).
+    TestClient gives every websocket its own loop, which can't model
+    several users talking to each other."""
+    import socket as _socket
+    import uvicorn
+    with _socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off", ws="websockets"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    yield f"127.0.0.1:{port}"
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+def test_chat_presence_typing_reply_and_timestamp_offset(live_server):
+    import json as _json
+    from websockets.sync.client import connect as ws_connect
+    ta = _make_user("pa1@example.com", "alice")
+    tb = _make_user("pb1@example.com", "bob")
+    a, b = _uid("pa1@example.com"), _uid("pb1@example.com")
+
+    def until(ws, pred):
+        while True:
+            f = _json.loads(ws.recv(timeout=5))
+            if pred(f):
+                return f
+
+    with ws_connect(f"ws://{live_server}/ws/chat/{a}?token={ta}") as sa:
+        until(sa, lambda f: f["type"] == "system")
+        with ws_connect(f"ws://{live_server}/ws/chat/{b}?token={tb}") as sb:
+            pres = until(sa, lambda f: f["type"] == "presence" and len(f["online"]) == 2)
+            assert {u["username"] for u in pres["online"]} == {"alice", "bob"}
+            sb.send(_json.dumps({"type": "typing"}))
+            assert until(sa, lambda f: f["type"] == "typing")["username"] == "bob"
+
+            sa.send(_json.dumps({"content": "Read John 3:16 today"}))
+            first = until(sb, lambda f: f["type"] == "chat_message")
+            assert first["timestamp"].endswith("+00:00")   # explicit UTC offset
+            sb.send(_json.dumps({"content": "Amen!", "reply_to": first["id"]}))
+            reply = until(sa, lambda f: f["type"] == "chat_message" and f["content"] == "Amen!")
+            assert reply["reply_to"]["id"] == first["id"]
+            assert reply["reply_to"]["sender_name"] == "alice" and "John 3:16" in reply["reply_to"]["snippet"]
+            sb.send(_json.dumps({"content": "bad reply", "reply_to": "does-not-exist"}))
+            assert until(sa, lambda f: f["type"] == "chat_message" and f["content"] == "bad reply")["reply_to"] is None
+
+            # a second tab for alice: both tabs receive, neither is kicked
+            with ws_connect(f"ws://{live_server}/ws/chat/{a}?token={ta}") as sa2:
+                sb.send(_json.dumps({"content": "to both tabs"}))
+                x1 = until(sa, lambda f: f["type"] == "chat_message" and f["content"] == "to both tabs")
+                x2 = until(sa2, lambda f: f["type"] == "chat_message" and f["content"] == "to both tabs")
+                assert x1["id"] == x2["id"]
+            sa.send(_json.dumps({"content": "tab one still works"}))
+            assert until(sb, lambda f: f["type"] == "chat_message" and f["content"] == "tab one still works")
+        gone = until(sa, lambda f: f["type"] == "presence" and len(f["online"]) == 1)
+        assert [u["username"] for u in gone["online"]] == ["alice"]
+
+    hist = client.get("/api/chat/history", headers=_hdr(ta)).json()["messages"]
+    assert hist[1]["reply_to"]["id"] == hist[0]["id"] and hist[0]["timestamp"].endswith("+00:00")
+
+
+def test_chat_reactions_and_delete_permissions():
+    ta = _make_user("ra@example.com", "ra")
+    tb = _make_user("rb@example.com", "rb")
+    admin = _make_admin("radm@example.com", "radm")
+    a = _uid("ra@example.com")
+    with client.websocket_connect(f"/ws/chat/{a}?token={ta}") as sa:
+        sa.send_json({"content": "Pray for exams"})
+        msg = _drain_until(sa, lambda f: f.get("type") == "chat_message")
+        sa.send_json({"content": "a reply", "reply_to": msg["id"]})
+        reply = _drain_until(sa, lambda f: f.get("type") == "chat_message" and f["content"] == "a reply")
+
+        r = client.post(f"/api/chat/messages/{msg['id']}/reactions", json={"emoji": "🙏"}, headers=_hdr(tb)).json()
+        assert list(r["reactions"].keys()) == ["🙏"] and len(r["reactions"]["🙏"]) == 1
+        live = _drain_until(sa, lambda f: f.get("type") == "reactions")
+        assert live["id"] == msg["id"]
+        r = client.post(f"/api/chat/messages/{msg['id']}/reactions", json={"emoji": "🙏"}, headers=_hdr(tb)).json()
+        assert r["reactions"] == {}   # toggled off
+        assert client.post(f"/api/chat/messages/{msg['id']}/reactions", json={"emoji": "💀"}, headers=_hdr(tb)).status_code == 400
+        client.post(f"/api/chat/messages/{msg['id']}/reactions", json={"emoji": "❤️"}, headers=_hdr(tb))
+
+        # only the author or an admin can delete
+        assert client.delete(f"/api/chat/messages/{msg['id']}", headers=_hdr(tb)).status_code == 403
+        assert client.delete(f"/api/chat/messages/{msg['id']}", headers=_hdr(ta)).status_code == 200
+        deleted = _drain_until(sa, lambda f: f.get("type") == "deleted")
+        assert deleted["id"] == msg["id"]
+        assert client.delete(f"/api/chat/messages/{reply['id']}", headers=_hdr(admin)).status_code == 200
+    assert client.get("/api/chat/history", headers=_hdr(ta)).json()["messages"] == []
+
+
+def test_chat_history_pages_backwards():
+    token = _make_user("page@example.com", "pager")
+    uid = _uid("page@example.com")
+    with client.websocket_connect(f"/ws/chat/{uid}?token={token}") as s:
+        for i in range(5):
+            s.send_json({"content": f"m{i}"})
+            _drain_until(s, lambda f, i=i: f.get("type") == "chat_message" and f["content"] == f"m{i}")
+            time.sleep(0.01)
+    first = client.get("/api/chat/history?limit=2", headers=_hdr(token)).json()
+    assert [m["content"] for m in first["messages"]] == ["m3", "m4"] and first["has_more"]
+    from urllib.parse import quote
+    older = client.get(f"/api/chat/history?limit=10&before={quote(first['next_cursor'])}", headers=_hdr(token)).json()
+    assert [m["content"] for m in older["messages"]] == ["m0", "m1", "m2"] and not older["has_more"]

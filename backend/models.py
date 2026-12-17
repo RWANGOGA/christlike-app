@@ -363,9 +363,25 @@ class ChatMessage(Base):
     file_name = Column(String(255), nullable=True)
     file_size = Column(Integer, nullable=True)
     file_content_type = Column(String(100), nullable=True)
+    reply_to_id = Column(String(36), ForeignKey("chat_messages.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
     sender = relationship("User", back_populates="chat_messages")
+
+
+class ChatReaction(Base):
+    """One emoji reaction by one user on one chat message."""
+    __tablename__ = "chat_reactions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(String(36), ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    emoji = Column(String(16), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint('message_id', 'user_id', 'emoji', name='_chat_reaction_uc'),
+    )
 
 # ==================== CONTENT COMPLETION TRACKING ====================
 class ContentCompletion(Base):

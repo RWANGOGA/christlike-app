@@ -22,7 +22,7 @@ from models import (
     Category, Lesson, SermonSeries, Sermon,
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
-    UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile,
+    UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile, ChatReaction,
     PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson,
     UserVoice, VoiceChapter,
 )
@@ -35,7 +35,7 @@ from schemas import (
     UserNoteCreate, UserNoteUpdate, ChatMessageIn,
     VerseHighlightCreate, VerseHighlightUpdate, PrayerAnswerUpdate,
     TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate,
-    LessonGenerateRequest, LessonUpdate, VoiceChapterRequest,
+    LessonGenerateRequest, LessonUpdate, VoiceChapterRequest, ChatReactionIn,
 )
 from auth import (
     verify_password,
@@ -1742,9 +1742,44 @@ async def reset_password(data: ResetPasswordRequest, db: Session = Depends(get_d
     return {"message": "Password successfully reset. You can now log in."}
 
 # ==================== COMMUNITY CHAT ====================
-from chat import CHAT_CONTENT_TYPES, utcnow_naive
+from chat import CHAT_CONTENT_TYPES, CHAT_REACTIONS, utcnow_naive
 
-def _serialize_chat_message(msg: ChatMessageModel, check_availability: bool = False, sender_name: Optional[str] = None) -> dict:
+def _iso_utc(dt: Optional[datetime]) -> str:
+    """Chat times are stored as naive UTC; always send them with an explicit
+    offset. Without it browsers read them as local time (3h off in Kampala)."""
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def _chat_extras(db: Session, msgs: List[ChatMessageModel]) -> Dict[str, dict]:
+    """Reply previews and reactions for a batch of messages (2 queries)."""
+    ids = [m.id for m in msgs]
+    extras: Dict[str, dict] = {i: {"reply_to": None, "reactions": {}} for i in ids}
+    if not ids:
+        return extras
+    for r in db.query(ChatReaction).filter(ChatReaction.message_id.in_(ids)).order_by(ChatReaction.id).all():
+        extras[r.message_id]["reactions"].setdefault(r.emoji, []).append(r.user_id)
+    parent_ids = {m.reply_to_id for m in msgs if m.reply_to_id}
+    if parent_ids:
+        parents = {
+            p.id: p for p in db.query(ChatMessageModel).options(selectinload(ChatMessageModel.sender))
+            .filter(ChatMessageModel.id.in_(parent_ids)).all()
+        }
+        for m in msgs:
+            if m.reply_to_id:
+                parent = parents.get(m.reply_to_id)
+                extras[m.id]["reply_to"] = {
+                    "id": m.reply_to_id,
+                    "sender_name": parent.sender.username if parent and parent.sender else None,
+                    "snippet": (parent.content or parent.file_name or "Attachment")[:140] if parent else None,
+                }
+    return extras
+
+
+def _serialize_chat_message(msg: ChatMessageModel, check_availability: bool = False, sender_name: Optional[str] = None, extras: Optional[dict] = None) -> dict:
     """Shared serializer for live websocket frames and REST history,
     so both always agree on message id (client-side dedupe relies on it).
 
@@ -1768,7 +1803,9 @@ def _serialize_chat_message(msg: ChatMessageModel, check_availability: bool = Fa
         "file_name": msg.file_name,
         "file_size": msg.file_size,
         "file_content_type": msg.file_content_type,
-        "timestamp": msg.created_at.isoformat() if msg.created_at else "",
+        "timestamp": _iso_utc(msg.created_at),
+        "reply_to": (extras or {}).get("reply_to"),
+        "reactions": (extras or {}).get("reactions", {}),
     }
     if msg.file_id:
         payload["file_available"] = (
@@ -1801,19 +1838,40 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
             await websocket.close(code=4003)
             return
         sender_name = user.username
+        sender_is_admin = bool(user.is_admin)
     finally:
         db.close()
 
     ws_max, ws_window = parse_rate(settings.RATE_LIMIT_WS_MESSAGE)
-    await manager.connect(user_id, websocket)
+    came_online = await manager.connect(user_id, websocket, sender_name, sender_is_admin)
     try:
         await websocket.send_json({
             "type": "system",
             "content": "Connected to Community Chat",
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "online": manager.online_list(),
         })
+        if came_online:
+            await manager.broadcast_presence()
         while True:
             data = await websocket.receive_json()
+
+            try:
+                incoming = ChatMessageIn(**data)
+            except Exception:
+                await websocket.send_json({
+                    "type": "error",
+                    "code": "invalid_payload",
+                    "content": "Malformed message.",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                })
+                continue
+
+            if incoming.type == "typing":
+                # Transient, never stored; quietly capped so it can't flood.
+                if rate_limiter.is_allowed(f"ws:{user_id}:typing", 30, 60):
+                    await manager.broadcast({"type": "typing", "user_id": user_id, "username": sender_name}, exclude=user_id)
+                continue
 
             # Per-user flood control: the HTTP rate-limit middleware cannot
             # see messages once the socket is open.
@@ -1824,17 +1882,6 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
                     "type": "error",
                     "code": "rate_limited",
                     "content": "You are sending too quickly. Please slow down.",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                })
-                continue
-
-            try:
-                incoming = ChatMessageIn(**data)
-            except Exception:
-                await websocket.send_json({
-                    "type": "error",
-                    "code": "invalid_payload",
-                    "content": "Malformed message.",
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 })
                 continue
@@ -1872,6 +1919,11 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
                         continue
                     content = content[: settings.CHAT_MAX_MESSAGE_LENGTH]
 
+                reply_to_id = None
+                if incoming.reply_to:
+                    if db.query(ChatMessageModel.id).filter(ChatMessageModel.id == incoming.reply_to).first():
+                        reply_to_id = incoming.reply_to
+
                 record = ChatMessageModel(
                     sender_id=user_id,
                     content=content,
@@ -1880,11 +1932,13 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
                     file_name=chat_file.filename if chat_file else None,
                     file_size=chat_file.size if chat_file else None,
                     file_content_type=chat_file.content_type if chat_file else None,
+                    reply_to_id=reply_to_id,
                     created_at=utcnow_naive(),
                 )
                 db.add(record)
                 db.commit()
                 db.refresh(record, attribute_names=["sender"])  # eager, safe after expunge
+                extras = _chat_extras(db, [record])[record.id]
                 db.expunge(record)
             except Exception as exc:
                 db.rollback()
@@ -1899,9 +1953,8 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
             finally:
                 db.close()
 
-            message = _serialize_chat_message(record, sender_name=sender_name)
-            # Fresh copy per recipient; the sender is excluded and then sent
-            # its own copy explicitly, so no one gets a shared/mutated dict.
+            message = _serialize_chat_message(record, sender_name=sender_name, extras=extras)
+            # Everyone else, then every tab/device of the sender (once each).
             await manager.broadcast(dict(message), exclude=user_id)
             await manager.send_to_user(user_id, dict(message))
     except WebSocketDisconnect:
@@ -1911,7 +1964,12 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
     finally:
         # Runs on *every* exit path, so no ghost "online" entries survive
         # an unexpected exception.
-        await manager.disconnect(user_id, websocket)
+        went_offline = await manager.disconnect(user_id, websocket)
+        if went_offline:
+            try:
+                await manager.broadcast_presence()
+            except Exception:
+                pass
 
 @app.post("/api/chat/upload")
 async def upload_chat_file(
@@ -2022,34 +2080,77 @@ async def get_chat_history(
         if before:
             try:
                 cursor = datetime.fromisoformat(before.replace("Z", "+00:00"))
+                if cursor.tzinfo is not None:  # stored as naive UTC
+                    cursor = cursor.astimezone(timezone.utc).replace(tzinfo=None)
             except ValueError:
                 raise HTTPException(status_code=400, detail="Invalid 'before' cursor")
             query = query.filter(ChatMessageModel.created_at < cursor)
         rows = query.order_by(desc(ChatMessageModel.created_at)).limit(limit).all()
+
+        extras = _chat_extras(db, rows)
     finally:
         db.close()
 
-    items = [_serialize_chat_message(r, check_availability=True) for r in reversed(rows)]
+    items = [_serialize_chat_message(r, check_availability=True, extras=extras.get(r.id)) for r in reversed(rows)]
     return {
         "messages": items,
         "has_more": len(rows) == limit,
-        "next_cursor": rows[-1].created_at.isoformat() if rows else None,
+        "next_cursor": _iso_utc(rows[-1].created_at) if rows else None,
     }
 
 @app.get("/api/chat/online")
 async def get_online_users(current_user: User = Depends(get_current_user)):
-    db = db_session()
+    return {"online": manager.online_list()}
+
+# ---- reactions & deletion (REST, broadcast live) ----
+@app.get("/api/chat/reactions")
+def list_chat_reactions():
+    return {"reactions": CHAT_REACTIONS}
+
+@app.post("/api/chat/messages/{message_id}/reactions")
+async def toggle_chat_reaction(
+    message_id: str, data: ChatReactionIn,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Add the reaction, or remove it if you already reacted with it."""
+    if data.emoji not in CHAT_REACTIONS:
+        raise HTTPException(status_code=400, detail="Unsupported reaction.")
+    if not db.query(ChatMessageModel.id).filter(ChatMessageModel.id == message_id).first():
+        raise HTTPException(status_code=404, detail="Message not found")
+    existing = db.query(ChatReaction).filter(
+        ChatReaction.message_id == message_id, ChatReaction.user_id == current_user.id, ChatReaction.emoji == data.emoji,
+    ).first()
+    if existing:
+        db.delete(existing)
+    else:
+        db.add(ChatReaction(message_id=message_id, user_id=current_user.id, emoji=data.emoji))
     try:
-        online = (
-            db.query(User)
-            .filter(User.id.in_(list(active_connections.keys())))
-            .all()
-        )
-        return {
-            "online": [
-                {"user_id": u.id, "username": u.username, "is_admin": bool(u.is_admin)}
-                for u in online
-            ]
-        }
-    finally:
-        db.close()
+        db.commit()
+    except IntegrityError:  # double tap raced itself
+        db.rollback()
+    reactions: Dict[str, list] = {}
+    for r in db.query(ChatReaction).filter(ChatReaction.message_id == message_id).order_by(ChatReaction.id).all():
+        reactions.setdefault(r.emoji, []).append(r.user_id)
+    frame = {"type": "reactions", "id": message_id, "reactions": reactions}
+    await manager.broadcast(frame)
+    return frame
+
+@app.delete("/api/chat/messages/{message_id}")
+async def delete_chat_message(
+    message_id: str,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Delete your own message (admins can delete any, for moderation)."""
+    msg = db.query(ChatMessageModel).filter(ChatMessageModel.id == message_id).first()
+    if not msg:
+        raise HTTPException(status_code=404, detail="Message not found")
+    if msg.sender_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="You can only delete your own messages.")
+    db.query(ChatReaction).filter(ChatReaction.message_id == message_id).delete(synchronize_session=False)
+    db.query(ChatMessageModel).filter(ChatMessageModel.reply_to_id == message_id).update(
+        {ChatMessageModel.reply_to_id: None}, synchronize_session=False
+    )
+    db.delete(msg)
+    db.commit()
+    await manager.broadcast({"type": "deleted", "id": message_id})
+    return {"message": "Deleted"}

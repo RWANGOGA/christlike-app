@@ -2,7 +2,7 @@ import logging
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Set, Tuple
 
 from fastapi import WebSocket
 from sqlalchemy.orm import Session
@@ -18,8 +18,13 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 # Single-worker in-process state. With more than one worker/container,
 # connections land on different processes and only DB-persisted history
 # is shared — a Redis pub/sub layer would be required for true fan-out.
-active_connections: Dict[int, WebSocket] = {}
+# A user may be connected from several tabs/devices at once.
+active_connections: Dict[int, Set[WebSocket]] = {}
 user_connection_times: Dict[int, datetime] = {}
+user_profiles: Dict[int, Tuple[str, bool]] = {}  # user_id -> (username, is_admin)
+
+# Reactions people can add to a message.
+CHAT_REACTIONS = ["🙏", "❤️", "🙌", "👍", "😊", "🔥"]
 
 ALLOWED_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp",
@@ -91,47 +96,63 @@ class ConnectionManager:
     def __init__(self):
         self._lock = asyncio.Lock()
 
-    async def connect(self, user_id: int, websocket: WebSocket):
+    async def connect(self, user_id: int, websocket: WebSocket, username: str = "", is_admin: bool = False) -> bool:
+        """Register a socket. Returns True when the user just came online.
+        Other tabs/devices of the same user stay connected (they used to be
+        closed, which made two tabs kick each other in a loop)."""
         await websocket.accept()
         async with self._lock:
-            old = active_connections.get(user_id)
-            active_connections[user_id] = websocket
-            user_connection_times[user_id] = datetime.now(timezone.utc)
-        # Close the previous socket outside the lock so a hung close
-        # cannot block other connections.
-        if old is not None and old is not websocket:
-            try:
-                await old.close(code=4009)
-            except Exception:
-                pass
+            sockets = active_connections.setdefault(user_id, set())
+            came_online = not sockets
+            sockets.add(websocket)
+            user_connection_times.setdefault(user_id, datetime.now(timezone.utc))
+            user_profiles[user_id] = (username, is_admin)
+        return came_online
 
-    async def disconnect(self, user_id: int, websocket: Optional[WebSocket] = None):
-        """Drop the connection. If a websocket is given, only remove the
-        entry when it still points at that socket (prevents a stale handler
-        from evicting a newer connection for the same user)."""
+    async def disconnect(self, user_id: int, websocket: Optional[WebSocket] = None) -> bool:
+        """Drop one socket (or all, when none given). Returns True when the
+        user has no sockets left, i.e. just went offline."""
         async with self._lock:
-            current = active_connections.get(user_id)
-            if websocket is not None and current is not None and current is not websocket:
-                return
+            sockets = active_connections.get(user_id)
+            if sockets is None:
+                return False
+            if websocket is None:
+                sockets.clear()
+            else:
+                sockets.discard(websocket)
+            if sockets:
+                return False
             active_connections.pop(user_id, None)
             user_connection_times.pop(user_id, None)
+            return True
+
+    async def _send(self, user_id: int, ws: WebSocket, message: dict) -> bool:
+        try:
+            await ws.send_json(message)
+            return True
+        except Exception:
+            await self.disconnect(user_id, ws)
+            return False
 
     async def send_to_user(self, user_id: int, message: dict):
-        ws = active_connections.get(user_id)
-        if ws:
-            try:
-                await ws.send_json(message)
-            except Exception:
-                await self.disconnect(user_id, ws)
+        for ws in list(active_connections.get(user_id, ())):
+            await self._send(user_id, ws, dict(message))
 
     async def broadcast(self, message: dict, exclude: Optional[int] = None):
-        for uid, ws in list(active_connections.items()):
+        for uid, sockets in list(active_connections.items()):
             if uid == exclude:
                 continue
-            try:
-                await ws.send_json(message)
-            except Exception:
-                await self.disconnect(uid, ws)
+            for ws in list(sockets):
+                await self._send(uid, ws, dict(message))
+
+    def online_list(self) -> list:
+        return [
+            {"user_id": uid, "username": user_profiles.get(uid, ("", False))[0], "is_admin": user_profiles.get(uid, ("", False))[1]}
+            for uid in sorted(active_connections, key=lambda u: user_profiles.get(u, ("", False))[0].lower())
+        ]
+
+    async def broadcast_presence(self):
+        await self.broadcast({"type": "presence", "online": self.online_list()})
 
     def is_online(self, user_id: int) -> bool:
         return user_id in active_connections

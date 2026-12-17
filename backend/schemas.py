@@ -146,9 +146,19 @@ class ProgressUpdate(BaseModel):
 
 class ChatMessageIn(BaseModel):
     """Inbound websocket payload. `content_type` is assigned by the server
-    (text vs file), so clients only send content or a file_id."""
+    (text vs file), so clients only send content or a file_id.
+    type "typing" is a transient "is typing…" signal (nothing is stored)."""
+    type: str = "message"
     content: Optional[str] = ""
     file_id: Optional[str] = None
+    reply_to: Optional[str] = None
+
+    @field_validator("type")
+    @classmethod
+    def type_allowed(cls, v: str) -> str:
+        if v not in {"message", "typing"}:
+            raise ValueError("type must be message or typing")
+        return v
 
     @field_validator("content")
     @classmethod
@@ -406,3 +416,7 @@ class VoiceChapterRequest(BaseModel):
         if v not in {"BSB", "KJV"}:
             raise ValueError("translation must be BSB or KJV")
         return v
+
+
+class ChatReactionIn(BaseModel):
+    emoji: str

@@ -1,5 +1,6 @@
 fastapi==0.141.1
 uvicorn==0.30.1
+websockets>=13.0   # required: without it uvicorn rejects every websocket (community chat)
 httpx==0.28.1
 psycopg[binary]>=3.2
 python-jose[cryptography]==3.3.0

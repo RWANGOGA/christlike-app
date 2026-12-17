@@ -83,10 +83,26 @@ def adopt_existing_schema(engine) -> list:
                     ddl += " DEFAULT CURRENT_TIMESTAMP"
                 conn.execute(text(ddl))
                 changes.append(f"added column {table.name}.{column.name}")
-        # Reset tokens are now stored hashed; old plain ones can't match anyway.
-        if "users" in existing and "reset_token" in {c["name"] for c in inspect(conn).get_columns("users")}:
-            conn.execute(text("UPDATE users SET reset_token = NULL, reset_token_expires = NULL"))
+            # Columns an older app version left behind: if they are NOT NULL
+            # without a default, every insert from this app would fail.
+            # Relax the constraint (keeps the data, drops nothing).
+            model_cols = {c.name for c in table.columns}
+            for col in inspect(conn).get_columns(table.name):
+                if col["name"] in model_cols or col.get("nullable", True) or col.get("default") is not None:
+                    continue
+                if dialect.name == "postgresql":
+                    conn.execute(text(f'ALTER TABLE "{table.name}" ALTER COLUMN "{col["name"]}" DROP NOT NULL'))
+                    changes.append(f"made legacy column {table.name}.{col['name']} optional")
+                else:
+                    changes.append(f"legacy column {table.name}.{col['name']} is NOT NULL (left as is on {dialect.name})")
     return changes
+
+
+def _clear_plain_reset_tokens(engine) -> None:
+    # Reset tokens are now stored hashed; old plain ones can't match anyway.
+    with engine.begin() as conn:
+        if inspect(conn).has_table("users"):
+            conn.execute(text("UPDATE users SET reset_token = NULL, reset_token_expires = NULL WHERE reset_token IS NOT NULL AND length(reset_token) <> 64"))
 
 
 def run_migrations() -> bool:
@@ -103,6 +119,7 @@ def run_migrations() -> bool:
 
         if has_app_tables and (current is None or current not in known):
             changes = adopt_existing_schema(engine)
+            _clear_plain_reset_tokens(engine)
             command.stamp(cfg, "head", purge=True)
             logger.warning("migrations_adopted_existing_schema", extra={"error": "; ".join(changes) or "no changes needed"})
             status.update(state="adopted", revision=head, detail=changes)
@@ -120,7 +137,13 @@ def run_migrations() -> bool:
             command.stamp(cfg, "head", purge=True)
             status.update(state="adopted", revision=head, detail=[f"upgrade failed: {str(upgrade_exc)[:200]}"] + changes)
             return True
-        status.update(state="ok", revision=head, detail=None)
+        # Always reconcile afterwards: Alembic trusts its history, but tables
+        # created by older app versions can still lack columns (production had
+        # a bible_lessons table without verse_start). Cheap and idempotent.
+        drift = adopt_existing_schema(engine)
+        if drift:
+            logger.warning("schema_drift_repaired", extra={"error": "; ".join(drift)})
+        status.update(state="ok", revision=head, detail=drift or None)
         logger.info("migrations_up_to_date")
         return True
     except Exception as exc:  # keep serving; the reason is in the logs and on /health
