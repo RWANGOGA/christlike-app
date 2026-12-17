@@ -18,7 +18,7 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 | **Devotions, sermons, facts** | Admin-published content; devotions can be marked read |
 | **Prayer wall** | Anonymous or named requests, one "I prayed" per person, mark answered with a praise note |
 | **Testimonies & music** | User uploads (text, audio, video) go through admin approval; edits go back to review. A mini player keeps worship music playing across pages |
-| **Community chat** | WebSocket chat with history and file sharing (files expire after 30 days) |
+| **Community chat** | One live room: replies, reactions (🙏 ❤️ 🙌 👍 😊 🔥), "is typing", live online list, delete your own messages (admins: any), date dividers, older history on demand, Bible references such as John 3:16 open the reader, works in several tabs/devices at once. File sharing (files expire after 30 days) |
 | **Progress** | Daily streaks and an opt-in leaderboard |
 | **Admin** (`/admin`) | Content publishing, moderation, users, "view as user" |
 
@@ -55,6 +55,12 @@ Open a chapter, scroll below the text and tap **Create lessons** (`backend/lesso
 Each user can generate lessons 10 times per hour (`LESSONS_PER_HOUR`).
 
 ---
+
+## Community chat notes
+
+- The backend needs the `websockets` package (in `requirements.txt`); without it uvicorn refuses every websocket and the chat stays on "Reconnecting…".
+- Chat runs in one process (connections are kept in memory). Keep one backend instance/worker; scaling out would need a shared pub/sub such as Redis.
+- Message times are sent in UTC with an explicit offset and shown in each reader's local time.
 
 ## Running locally (Docker)
 
