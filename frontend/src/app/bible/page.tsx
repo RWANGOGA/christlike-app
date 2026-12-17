@@ -1,7 +1,8 @@
 'use client';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Sidebar from '@/components/Sidebar';
-import ChapterLessons from '@/components/ChapterLessons';
+import ChapterNotes from '@/components/ChapterNotes';
+import type { PassageTarget } from '@/lib/scripture';
 import VoiceStudio, { type VoiceStatus } from '@/components/VoiceStudio';
 import { api } from '@/lib/api';
 import { browserTimezone } from '@/lib/push';
@@ -115,6 +116,8 @@ export default function BibleReader() {
     readings: { book_id: string; book_name: string; chapter: number }[];
   } | null>(null);
   const [planSaving, setPlanSaving] = useState(false);
+  // where to come back to after following a link from the notes
+  const [returnTo, setReturnTo] = useState<{ book: string; chapter: number; label: string; scrollY: number } | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
   const [speechRate, setSpeechRate] = useState(1);
@@ -147,6 +150,28 @@ export default function BibleReader() {
   useEffect(() => { versesRef.current = verses; }, [verses]);
   useEffect(() => { voiceRef.current = selectedVoice; }, [selectedVoice]);
   useEffect(() => { rateRef.current = speechRate; }, [speechRate]);
+
+  const pendingScrollY = useRef<number | null>(null);
+  const jumpToVerse = (v: number) =>
+    document.getElementById(`v-${v}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  // open a passage from the notes right here in the reader
+  const openPassage = (p: PassageTarget) => {
+    if (p.book_id === selectedBookId && p.chapter === chapter) {
+      if (p.verse) jumpToVerse(p.verse);
+      return;
+    }
+    const current = books.find((b) => b.bookid === selectedBookId);
+    if (selectedBookId && chapter !== null) {
+      setReturnTo((prev) => prev ?? { book: selectedBookId, chapter, label: `${current?.name ?? selectedBookId} ${chapter}`, scrollY: window.scrollY });
+    }
+    jumpVerseRef.current = p.verse ?? null;
+    setSelectedBookId(p.book_id);
+    setChapter(p.chapter);
+    if (!p.verse) window.scrollTo({ top: 0, behavior: 'smooth' });
+    try {
+      window.history.pushState(null, '', `/bible?book=${p.book_id}&chapter=${p.chapter}${p.verse ? `&verse=${p.verse}` : ''}`);
+    } catch { /* ignore */ }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -258,6 +283,11 @@ export default function BibleReader() {
             setTimeout(() => {
               document.getElementById(`v-${target}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }, 150);
+          }
+          if (pendingScrollY.current !== null) {
+            const y = pendingScrollY.current;
+            pendingScrollY.current = null;
+            setTimeout(() => window.scrollTo({ top: y, behavior: "smooth" }), 700);
           }
           if (shouldResume) {
             setTimeout(() => startPlayback(), 400);
@@ -1152,18 +1182,35 @@ export default function BibleReader() {
           )}
         </div>
 
-        {/* Lessons drawn from this chapter, linked to the rest of Scripture */}
+        {/* Fellowship notes drawn from this chapter, linked to the rest of Scripture */}
         {selectedBook && chapter !== null && verses.length > 0 && !loading && (
-          <ChapterLessons
+          <ChapterNotes
             key={`${translation}-${selectedBook.bookid}-${chapter}`}
             translation={translation}
             bookId={selectedBook.bookid}
             bookName={selectedBook.name}
             chapter={chapter}
-            onJumpToVerse={(v) =>
-              document.getElementById(`v-${v}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            }
+            books={books}
+            onJumpToVerse={jumpToVerse}
+            onOpenPassage={openPassage}
           />
+        )}
+
+        {returnTo && (
+          <button
+            onClick={() => {
+              const back = returnTo;
+              setReturnTo(null);
+              if (back.book === selectedBookId && back.chapter === chapter) { window.scrollTo({ top: back.scrollY, behavior: 'smooth' }); return; }
+              pendingScrollY.current = back.scrollY;
+              setSelectedBookId(back.book);
+              setChapter(back.chapter);
+              try { window.history.pushState(null, '', `/bible?book=${back.book}&chapter=${back.chapter}`); } catch { /* ignore */ }
+            }}
+            className="fixed z-40 left-1/2 -translate-x-1/2 md:left-[calc(50%+8rem)] bottom-24 md:bottom-8 flex items-center gap-2 pl-3 pr-4 py-2.5 rounded-full bg-ink text-cream text-sm font-medium shadow-xl max-w-[90vw]"
+          >
+            <span aria-hidden>←</span> <span className="truncate">Back to {returnTo.label} notes</span>
+          </button>
         )}
 
         {/* narrator element (kept mounted for the whole session) */}

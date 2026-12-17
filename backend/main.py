@@ -23,7 +23,7 @@ from models import (
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
     UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile, ChatReaction,
-    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson, PrayerFollow,
+    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson, PrayerFollow, ChapterNote,
     UserVoice, VoiceChapter,
 )
 from schemas import (
@@ -35,7 +35,7 @@ from schemas import (
     UserNoteCreate, UserNoteUpdate, ChatMessageIn,
     VerseHighlightCreate, VerseHighlightUpdate, PrayerAnswerUpdate,
     TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate,
-    LessonGenerateRequest, LessonUpdate, VoiceChapterRequest, ChatReactionIn, PRAYER_CATEGORIES,
+    LessonGenerateRequest, LessonUpdate, NotesGenerateRequest, NotesUpdate, VoiceChapterRequest, ChatReactionIn, PRAYER_CATEGORIES,
 )
 from auth import (
     verify_password,
@@ -50,6 +50,7 @@ from logging_middleware import RequestLoggingMiddleware
 from rate_limit import RateLimitMiddleware, rate_limiter, parse_rate
 import bible
 import lessons as lesson_engine
+import chapter_notes as notes_engine
 import voice as voice_engine
 import engagement
 import admin_tools
@@ -543,6 +544,120 @@ def discard_lesson(
     db.delete(lesson)
     db.commit()
     return {"message": "Lesson discarded"}
+
+# ==================== CHAPTER NOTES ====================
+# Fellowship / preaching notes for one chapter (see chapter_notes.py): a draft
+# the reader reviews (removing points they don't want) and saves.
+
+def _note_dict(n: ChapterNote) -> dict:
+    iso = lambda d: d.isoformat() if d else None  # noqa: E731
+    return {
+        "id": n.id, "translation": n.translation, "book_id": n.book_id, "chapter": n.chapter,
+        "notes": n.notes, "source": n.source, "status": n.status, "personal_note": n.personal_note,
+        "created_at": iso(n.created_at), "updated_at": iso(n.updated_at), "saved_at": iso(n.saved_at),
+    }
+
+def _own_note(note_id: int, user: User, db: Session) -> ChapterNote:
+    n = db.query(ChapterNote).filter(ChapterNote.id == note_id, ChapterNote.user_id == user.id).first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notes not found")
+    return n
+
+@app.get("/api/bible/notes")
+def get_chapter_note(
+    book: str, chapter: int, translation: str = BIBLE_TRANSLATION,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Your notes for one chapter, or null if you haven't made any."""
+    n = db.query(ChapterNote).filter(
+        ChapterNote.user_id == current_user.id,
+        ChapterNote.translation == bible.normalize_translation(translation),
+        ChapterNote.book_id == bible.normalize_book(book),
+        ChapterNote.chapter == chapter,
+    ).first()
+    return {"item": _note_dict(n) if n else None, "ai_enabled": bool(settings.GROQ_API_KEY)}
+
+@app.post("/api/bible/notes/generate")
+async def generate_chapter_note(
+    data: NotesGenerateRequest,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Make (or remake) your notes for a chapter. Unless `fresh` is set, notes
+    another reader already got for this chapter are reused, which is instant and
+    saves AI calls. Saved notes stay saved; regenerating replaces their content."""
+    book_id = bible.normalize_book(data.book_id)
+    chapter = bible.validate_chapter(data.chapter)
+    where = (ChapterNote.translation == data.translation, ChapterNote.book_id == book_id, ChapterNote.chapter == chapter)
+    mine = db.query(ChapterNote).filter(ChapterNote.user_id == current_user.id, *where).first()
+
+    content, source = None, None
+    if not data.fresh:
+        shared = (
+            db.query(ChapterNote).filter(*where, ChapterNote.source == "ai", ChapterNote.user_id != current_user.id)
+            .order_by(ChapterNote.created_at.desc()).first()
+        )
+        if shared:
+            content, source = shared.notes, "ai"
+    if content is None:
+        if not rate_limiter.is_allowed(f"lessons:{current_user.id}", settings.LESSONS_PER_HOUR, 3600):
+            raise HTTPException(status_code=429, detail="You've made a lot of notes this hour. Please try again later.")
+        result = await notes_engine.generate_notes(data.translation, book_id, chapter)
+        content, source = result["notes"], result["source"]
+
+    if mine:
+        mine.notes, mine.source = content, source
+        mine.updated_at = datetime.now(timezone.utc)
+    else:
+        mine = ChapterNote(user_id=current_user.id, translation=data.translation, book_id=book_id,
+                           chapter=chapter, notes=content, source=source, status="draft")
+        db.add(mine)
+    db.commit()
+    db.refresh(mine)
+    return {"item": _note_dict(mine), "ai_enabled": bool(settings.GROQ_API_KEY)}
+
+@app.patch("/api/bible/notes/{note_id}")
+def update_chapter_note(
+    note_id: int, data: NotesUpdate,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Save notes to your library (or move back to draft), add your own
+    reflection, or take out a point you don't want."""
+    n = _own_note(note_id, current_user, db)
+    if data.status is not None and data.status != n.status:
+        n.status = data.status
+        n.saved_at = datetime.now(timezone.utc) if data.status == "saved" else None
+    if data.personal_note is not None:
+        n.personal_note = data.personal_note.strip() or None
+    if data.remove_point is not None:
+        points = list((n.notes or {}).get("points") or [])
+        if not 0 <= data.remove_point < len(points):
+            raise HTTPException(status_code=400, detail="No such point")
+        if len(points) <= 1:
+            raise HTTPException(status_code=400, detail="Notes need at least one point.")
+        points.pop(data.remove_point)
+        n.notes = {**n.notes, "points": points}   # new object so the JSON change is saved
+    n.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(n)
+    return _note_dict(n)
+
+@app.delete("/api/bible/notes/{note_id}")
+def delete_chapter_note(note_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    db.delete(_own_note(note_id, current_user, db))
+    db.commit()
+    return {"message": "Deleted"}
+
+@app.get("/api/bible/notes/mine")
+def list_my_chapter_notes(
+    page: int = 1, page_size: int = 20,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Your saved chapter notes, newest first."""
+    page, page_size = max(1, page), min(max(1, page_size), 50)
+    q = db.query(ChapterNote).filter(ChapterNote.user_id == current_user.id, ChapterNote.status == "saved")
+    total = q.count()
+    rows = q.order_by(ChapterNote.saved_at.desc(), ChapterNote.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    return {"items": [_note_dict(r) for r in rows], "total": total, "page": page}
 
 # ==================== AI VOICE (read the Bible in your own voice) ====================
 # See voice.py. The user's recording goes straight to ElevenLabs and is never

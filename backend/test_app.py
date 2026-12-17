@@ -1421,3 +1421,94 @@ def test_review_fixes_devotions_profile_password():
     assert client.patch("/users/me", json={"username": "new name"}, headers=h).json()["username"] == "new name"
     assert client.patch("/users/me", json={"current_password": "password123", "new_password": "short"}, headers=h).status_code == 422
     assert client.patch("/users/me", json={"current_password": "password123", "new_password": "longenough1"}, headers=h).status_code == 200
+
+
+# ---------------- chapter notes ----------------
+import chapter_notes as notes_module
+
+
+def test_chapter_notes_outline_review_save_and_reuse():
+    bible_module.cache.clear()
+    ha = _hdr(_make_user("note1@example.com", "note1"))
+    hb = _hdr(_make_user("note2@example.com", "note2"))
+    with patch.object(bible_module, "_fetch_json", _fake_helloao()), patch.object(settings, "GROQ_API_KEY", ""):
+        assert client.get("/api/bible/notes?book=JHN&chapter=3", headers=ha).json()["item"] is None
+        r = client.post("/api/bible/notes/generate", json={"book_id": "jhn", "chapter": 3}, headers=ha)
+        assert r.status_code == 200, r.text
+        item = r.json()["item"]
+        notes = item["notes"]
+        assert item["source"] == "outline" and item["status"] == "draft"
+        assert notes["title"] == "John 3: Jesus and Nicodemus"
+        assert len(notes["points"]) == 2
+        p0 = notes["points"][0]
+        assert p0["heading"].startswith("We learn from") and p0["highlight"] == "John3 verse 3."
+        # every "more" link is a real, openable passage
+        assert [m["reference"] for m in p0["more"]] == ["Romans 6:4", "Romans 8:1"]
+        assert all(m["book_id"] and m["chapter"] and m["text"] for p in notes["points"] for m in p["more"])
+        assert notes["questions"] and notes["prayer"] and notes["memory_verse"]["verse"] in (3, 7)
+
+        # review: take one point out, add a reflection, save
+        nid = item["id"]
+        assert client.patch(f"/api/bible/notes/{nid}", json={"remove_point": 5}, headers=ha).status_code == 400
+        upd = client.patch(f"/api/bible/notes/{nid}", json={"remove_point": 1, "personal_note": "New birth!", "status": "saved"}, headers=ha).json()
+        assert len(upd["notes"]["points"]) == 1 and upd["status"] == "saved" and upd["saved_at"]
+        assert client.patch(f"/api/bible/notes/{nid}", json={"remove_point": 0}, headers=ha).status_code == 400
+        assert client.patch(f"/api/bible/notes/{nid}", json={"status": "kept"}, headers=ha).status_code == 422
+        # private
+        assert client.patch(f"/api/bible/notes/{nid}", json={"status": "draft"}, headers=hb).status_code == 404
+        mine = client.get("/api/bible/notes/mine", headers=ha).json()
+        assert mine["total"] == 1 and mine["items"][0]["personal_note"] == "New birth!"
+        assert client.get("/api/bible/notes/mine", headers=hb).json()["total"] == 0
+
+        # regenerate keeps it saved (one row per chapter)
+        again = client.post("/api/bible/notes/generate", json={"book_id": "JHN", "chapter": 3, "fresh": True}, headers=ha).json()["item"]
+        assert again["id"] == nid and again["status"] == "saved" and len(again["notes"]["points"]) == 2
+
+    # AI notes written for one reader are reused for the next (no second AI call)
+    calls = []
+
+    async def fake_ai(book_name, chapter, translation, plan, allowed):
+        calls.append(1)
+        rom = next(c for c in allowed if c["reference"] == "Romans 5:8\u20139")
+        return {
+            "title": "Born Again, Loved Completely", "big_idea": "God gives new life to all who believe.",
+            "background": "Nicodemus, a Pharisee, comes to Jesus at night.",
+            "points": [
+                {"heading": "We learn that new life is God's gift", "verse_start": 3, "verse_end": 3,
+                 "highlight": "John3 verse 3", "teaching": "We cannot make ourselves new. Only God can. Romans 6:4 says we walk in new life.",
+                 "more": [{"id": "C999", "why": "invented"}]},
+                {"heading": "We see the depth of God's love", "verse_start": 7, "verse_end": 8,
+                 "highlight": "words that are not in the chapter",
+                 "teaching": "His love reaches the whole world. As Genesis 1:1 says, he made it all. We respond in faith.",
+                 "more": [{"id": rom["id"], "why": "Christ died for us while we were sinners."}]},
+                "garbage",
+            ],
+            "living_it_out": ["We thank God daily for new life.", 7],
+            "questions": ["What does it mean to be born again?"],
+            "prayer": "Father, thank you for loving us. Amen.",
+            "memory_verse": 99,
+        }
+
+    bible_module.cache.clear()
+    with patch.object(bible_module, "_fetch_json", _fake_helloao()), patch.object(settings, "GROQ_API_KEY", "k"), \
+            patch.object(notes_module, "_ai", fake_ai):
+        a = client.post("/api/bible/notes/generate", json={"book_id": "JHN", "chapter": 3}, headers=hb).json()["item"]
+        assert a["source"] == "ai" and len(calls) == 1
+        n = a["notes"]
+        assert n["title"] == "Born Again, Loved Completely"
+        p0, p1 = n["points"]
+        assert p0["highlight"] == "John3 verse 3" and p0["highlight_verse"] == 3
+        assert "Romans 6:4" in p0["teaching"]                 # allowed reference kept
+        assert "Genesis" not in p1["teaching"] and p1["teaching"].startswith("His love")   # invented one dropped
+        assert p1["highlight"] == "John3 verse 7."            # fake highlight replaced by the real text
+        assert p1["more"][0]["reference"] == "Romans 5:8\u20139" and p1["more"][0]["why"].startswith("Christ died")
+        assert n["living_it_out"] == ["We thank God daily for new life."]
+        assert n["memory_verse"]["verse"] in (3, 7)
+        # a third reader gets the same notes instantly
+        hc = _hdr(_make_user("note3@example.com", "note3"))
+        c = client.post("/api/bible/notes/generate", json={"book_id": "JHN", "chapter": 3}, headers=hc).json()["item"]
+        assert c["notes"]["title"] == n["title"] and len(calls) == 1
+        # "fresh" asks for new ones
+        client.post("/api/bible/notes/generate", json={"book_id": "JHN", "chapter": 3, "fresh": True}, headers=hc)
+        assert len(calls) == 2
+    bible_module.cache.clear()

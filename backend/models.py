@@ -213,6 +213,26 @@ class VerseHighlight(Base):
 
     user = relationship("User", back_populates="highlights")
 
+class ChapterNote(Base):
+    """Fellowship notes for one chapter (see chapter_notes.py). One row per
+    reader, translation and chapter: a draft until the reader saves it."""
+    __tablename__ = "chapter_notes"
+    __table_args__ = (UniqueConstraint("user_id", "translation", "book_id", "chapter", name="uq_chapter_note"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    translation = Column(String(20), nullable=False, default="BSB")
+    book_id = Column(String(10), nullable=False)
+    chapter = Column(Integer, nullable=False)
+    notes = Column(JSON, nullable=False)            # title, big_idea, background, points[], living_it_out[], questions[], prayer, memory_verse
+    source = Column(String(10), nullable=False, default="outline")  # 'ai' | 'outline'
+    status = Column(String(10), nullable=False, default="draft", index=True)  # 'draft' | 'saved'
+    personal_note = Column(Text, nullable=True)     # the reader's own reflection
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    saved_at = Column(DateTime(timezone=True), nullable=True)
+
+
 class BibleLesson(Base):
     """A lesson drawn from one chapter section, with connections to other
     books. Created as a draft; the reader accepts (keeps) or discards it."""

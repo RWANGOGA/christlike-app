@@ -14,7 +14,7 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 | **Reading plans** (`/plans`) | Gospels in 30 days, Proverbs in a month, Psalms in 30 days, Acts & the Letters in 40 days, New Testament in 90 days, Bible in a year. Each day opens in the reader with a plan banner and "Mark day done" |
 | **Bible reader** (`/bible`) | BSB and KJV text, chapter navigation across books, deep links (`/bible?book=JHN&chapter=3&verse=16&translation=KJV`) |
 | **Listening** | KJV narrator recordings, or browser text-to-speech for any translation; speed, sleep timer, lock-screen controls. Playback stays in the chapter you chose and asks before moving on (auto-continue is an opt-in setting) |
-| **Chapter lessons** | Lessons drawn from the chapter you're reading, each linked to related passages in other books. Review the drafts, then accept or discard each one; kept lessons live in `/lessons` with your own reflection |
+| **Fellowship notes** | Pastor-style notes for the chapter you're reading: big idea, "we learn" points with the key words highlighted, tappable links to where Scripture says more (open in place), living it out, discussion questions, prayer and memory verse. Review, save, share |
 | **Read in your own voice** | Record yourself once (about a minute) and the Bible is read to you in an AI clone of your voice (ElevenLabs). Consent-gated, live recording only, delete any time |
 | **Highlights & notes** | Six marker colours over any verse range, with a note; one highlight per verse (a new one replaces what it overlaps). `/highlights` shows the verse text, filters by colour, searches, and lets you edit notes and colours in place |
 | **Devotions, sermons, facts** | Admin-published content (future-dated devotions stay hidden until their day); devotions can be marked read; facts are searchable by text and category |
@@ -46,14 +46,18 @@ In the reader's player, choose **Use my voice** (`backend/voice.py`, `frontend/s
 
 Costs are controlled by `VOICE_CLONE_ALLOWED` (default `admins`; set `all` to offer it to everyone), `VOICE_CHAPTERS_PER_DAY` (new chapters per user per 24 hours, default 15) and at most 3 voice creations per user per day.
 
-## Chapter lessons
+## Fellowship notes (chapter notes)
 
-Open a chapter, scroll below the text and tap **Create lessons** (`backend/lessons.py`):
+Open a chapter, scroll below the text and tap **Make notes** (`backend/chapter_notes.py`). You get notes like a pastor's or a fellowship leader's, written as "we learn…":
 
-1. The chapter is split into its sections, using the translation's own headings (e.g. *Jesus and Nicodemus*, *For God So Loved the World*). Chapters without headings, such as KJV, are split into even passages, up to 5 lessons.
-2. For each section the backend picks the most-voted [OpenBible.info cross references](https://www.openbible.info/labs/cross-references/) that point to **other** chapters and books. It spreads them across books (at most 2 per book) and fetches their real verse text. The verse most referenced elsewhere becomes the key verse.
-3. **With `GROQ_API_KEY` set**, an AI writes each lesson: summary, explanation, how each connection relates, application, a reflection question and a prayer. It may only cite the cross references it was given; any other reference is thrown away. **Without a key**, or if the AI call fails, you still get study lessons built from the same headings, key verses and connections.
-4. Lessons are saved as **drafts**. Review each one and **Accept & keep** or **Discard** it. Generating again replaces drafts but never touches lessons you kept. Kept lessons appear under **Kept** in the reader and on **My Lessons** (`/lessons`), where you can add your own reflection.
+* **Title** and **the big idea** of the chapter, plus **setting the scene** (who, to whom, what is happening).
+* **4–6 teaching points.** Each has a "We learn / We see…" heading, a verse chip (taps to the verse), the key words **highlighted** (always copied word for word from the chapter), a short teaching paragraph, and **More on this in Scripture**: real cross references with a line on what more you find there. Tap one and the passage opens right in the reader, scrolled to the verse; a **Back to … notes** button returns you to where you were. References written inside the text (e.g. *Romans 6:4*) are tappable too.
+* **Living it out**, **questions for fellowship discussion**, **a prayer** and **a memory verse**.
+* **Review, then save.** Notes start as a draft: take out any point you don't want (×), add **My reflection**, then **Save notes**. Saved notes are listed on **My Lessons** (`/lessons`). **Copy** puts the notes on the clipboard as plain text to share with your group (e.g. WhatsApp); **refresh** writes a new version.
+
+How they're grounded: "More on this" links come only from [OpenBible.info cross references](https://www.openbible.info/labs/cross-references/) whose verse text was fetched, and any sentence citing a passage outside the chapter and those references is removed. The writing needs **`GROQ_API_KEY`** (Groq has a free tier). Without it, or if the call fails, you get a study outline built from the chapter's sections, key verses and cross references. Notes another reader already got for the same chapter are reused (instant, no AI call); refresh asks for new ones.
+
+The older per-section **lessons** (`backend/lessons.py`) still work, and lessons you kept still show on My Lessons.
 
 Each user can generate lessons 10 times per hour (`LESSONS_PER_HOUR`).
 

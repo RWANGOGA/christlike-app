@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, EmailStr, field_serializer, field_validator
+from pydantic import Field, BaseModel, ConfigDict, EmailStr, field_serializer, field_validator
 from sqlalchemy import inspect as sa_inspect
 from typing import Optional, List, Any
 
@@ -461,3 +461,20 @@ class VoiceChapterRequest(BaseModel):
 
 class ChatReactionIn(BaseModel):
     emoji: str
+
+
+class NotesGenerateRequest(LessonGenerateRequest):
+    fresh: bool = False   # True: write new notes instead of reusing this chapter's existing ones
+
+
+class NotesUpdate(BaseModel):
+    status: Optional[str] = None          # 'draft' | 'saved'
+    personal_note: Optional[str] = Field(default=None, max_length=5000)
+    remove_point: Optional[int] = None    # index of a point to take out of your notes
+
+    @field_validator("status")
+    @classmethod
+    def status_ok(cls, v):
+        if v is not None and v not in {"draft", "saved"}:
+            raise ValueError("status must be draft or saved")
+        return v
