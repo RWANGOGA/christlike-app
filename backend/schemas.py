@@ -46,6 +46,17 @@ class ResetPasswordRequest(BaseModel):
             raise ValueError("Password must be at least 8 characters.")
         return v
 
+def _http_url(v: Optional[str]) -> Optional[str]:
+    """Media links must be plain http(s) URLs (no javascript:, data:, etc.)."""
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        return None
+    if not (v.startswith("https://") or v.startswith("http://")) or len(v) > 500:
+        raise ValueError("must be an http(s) link (max 500 characters)")
+    return v
+
 def model_to_dict(obj: Any) -> Any:
     """Column values only: relationships (e.g. prayer.user -> User) are never
     followed, so a password hash can't leak through a nested object."""
@@ -218,11 +229,62 @@ class TestimonyCreate(BaseModel):
             raise ValueError(f"category must be one of {sorted(TESTIMONY_CATEGORIES)}")
         return v
 
+    @field_validator("title", "story")
+    @classmethod
+    def not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("is required")
+        return v
+
+    @field_validator("media_url")
+    @classmethod
+    def media_url_ok(cls, v: Optional[str]) -> Optional[str]:
+        return _http_url(v)
+
+    @field_validator("media_type")
+    @classmethod
+    def media_type_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in {"audio", "video"}:
+            raise ValueError("media_type must be audio or video")
+        return v
+
 class TestimonyUpdate(BaseModel):
+    """Every field optional. Send media_url "" (empty) to remove media."""
     title: Optional[str] = None
     story: Optional[str] = None
     category: Optional[str] = None
     is_anonymous: Optional[bool] = None
+    media_url: Optional[str] = None
+    media_public_id: Optional[str] = None
+    media_type: Optional[str] = None
+
+    @field_validator("category")
+    @classmethod
+    def category_allowed(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in TESTIMONY_CATEGORIES:
+            raise ValueError(f"category must be one of {sorted(TESTIMONY_CATEGORIES)}")
+        return v
+
+    @field_validator("title", "story")
+    @classmethod
+    def not_blank(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            raise ValueError("cannot be empty")
+        return v
+
+    @field_validator("media_url")
+    @classmethod
+    def media_url_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            return ""  # explicit removal
+        return _http_url(v)
+
+    @field_validator("media_type")
+    @classmethod
+    def media_type_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in {"audio", "video"}:
+            raise ValueError("media_type must be audio or video")
+        return v
 
 # ==================== WORSHIP MUSIC ====================
 SONG_GENRES = {"Worship", "Hymn", "Psalm", "Gospel", "Prayer"}
@@ -245,6 +307,26 @@ class SongCreate(BaseModel):
             raise ValueError(f"genre must be one of {sorted(SONG_GENRES)}")
         return v
 
+    @field_validator("title", "artist")
+    @classmethod
+    def not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("is required")
+        return v
+
+    @field_validator("audio_url")
+    @classmethod
+    def audio_url_ok(cls, v: str) -> str:
+        url = _http_url(v)
+        if not url:
+            raise ValueError("an audio track is required")
+        return url
+
+    @field_validator("artwork_url")
+    @classmethod
+    def artwork_url_ok(cls, v: Optional[str]) -> Optional[str]:
+        return _http_url(v)
+
 class SongUpdate(BaseModel):
     title: Optional[str] = None
     artist: Optional[str] = None
@@ -252,6 +334,29 @@ class SongUpdate(BaseModel):
     genre: Optional[str] = None
     lyrics: Optional[str] = None
     artwork_url: Optional[str] = None
+    # replacing the track (previously ignored on edit)
+    audio_url: Optional[str] = None
+    audio_public_id: Optional[str] = None
+    duration_seconds: Optional[int] = None
+
+    @field_validator("title", "artist")
+    @classmethod
+    def not_blank(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            raise ValueError("cannot be empty")
+        return v
+
+    @field_validator("audio_url")
+    @classmethod
+    def audio_url_ok(cls, v: Optional[str]) -> Optional[str]:
+        return _http_url(v) if v is not None else None
+
+    @field_validator("artwork_url")
+    @classmethod
+    def artwork_url_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not v.strip():
+            return ""  # explicit removal
+        return _http_url(v)
 
     @field_validator("genre")
     @classmethod
@@ -285,4 +390,19 @@ class LessonUpdate(BaseModel):
     def status_allowed(cls, v: Optional[str]) -> Optional[str]:
         if v is not None and v not in {"accepted", "draft"}:
             raise ValueError("status must be 'accepted' or 'draft'")
+        return v
+
+
+# ==================== AI VOICE ====================
+class VoiceChapterRequest(BaseModel):
+    translation: str = "BSB"
+    book_id: str
+    chapter: int
+
+    @field_validator("translation")
+    @classmethod
+    def translation_allowed(cls, v: str) -> str:
+        v = (v or "BSB").strip().upper()
+        if v not in {"BSB", "KJV"}:
+            raise ValueError("translation must be BSB or KJV")
         return v

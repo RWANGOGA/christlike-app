@@ -4,7 +4,9 @@
    the bar renders itself when a queue is loaded. Lock-screen/HEADSET
    controls are wired through the Media Session API. */
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { API_URL } from '@/lib/api';
+import { isAppRoute } from '@/lib/nav';
 import { Play, Pause, SkipBack, SkipForward, X, Volume2 } from 'lucide-react';
 
 export interface PlayableSong {
@@ -42,12 +44,17 @@ export function useMusicPlayer(): MusicPlayerApi {
 
 export default function MusicPlayerProvider({ children }: { children: React.ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // In the app shell the sidebar is fixed on the left (md+); keep the bar
+  // beside it so it doesn't cover Account Settings / Sign Out.
+  const besideSidebar = isAppRoute(usePathname());
   const [queue, setQueue] = useState<PlayableSong[]>([]);
   const [index, setIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(1);
+  // Bumped on every playQueue so re-playing the same song (e.g. after it ended) restarts it.
+  const [playToken, setPlayToken] = useState(0);
 
   const current = queue[index] ?? null;
 
@@ -99,7 +106,7 @@ export default function MusicPlayerProvider({ children }: { children: React.Reac
     // Best-effort play tick (public endpoint, no auth needed)
     fetch(`${API_URL}/api/music/${current.id}/play`, { method: 'POST' }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id]);
+  }, [current?.id, playToken]);
 
   // Media Session: lock-screen / headset controls
   useEffect(() => {
@@ -110,7 +117,7 @@ export default function MusicPlayerProvider({ children }: { children: React.Reac
         artist: current.artist,
         album: 'CHRIST-LIKE Worship',
         artwork: current.artwork_url
-          ? [{ src: current.artwork_url, sizes: '512x512', type: 'image/png' }]
+          ? [{ src: current.artwork_url, sizes: '512x512' }]
           : [],
       });
       navigator.mediaSession.setActionHandler('play', () => audioRef.current?.play());
@@ -129,6 +136,7 @@ export default function MusicPlayerProvider({ children }: { children: React.Reac
       if (!songs.length) return;
       setQueue(songs);
       setIndex(Math.min(startIndex, songs.length - 1));
+      setPlayToken((t) => t + 1);
     },
     toggle: () => {
       const el = audioRef.current;
@@ -171,7 +179,7 @@ export default function MusicPlayerProvider({ children }: { children: React.Reac
       {children}
       <audio ref={audioRef} preload="metadata" className="hidden" />
       {current && (
-        <div className="fixed bottom-0 inset-x-0 z-50 bg-[#23213A] text-[#FBF7EE] shadow-[0_-4px_20px_rgba(0,0,0,0.25)]">
+        <div className={`fixed bottom-0 right-0 left-0 ${besideSidebar ? 'md:left-64' : ''} z-50 bg-[#23213A] text-[#FBF7EE] shadow-[0_-4px_20px_rgba(0,0,0,0.25)]`}>
           {/* seek bar */}
           <input
             type="range"

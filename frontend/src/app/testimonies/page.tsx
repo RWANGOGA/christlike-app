@@ -26,6 +26,22 @@ const CATEGORIES = ['Encouragement', 'Healing', 'Provision', 'Salvation', 'Other
 
 const getToken = () => (typeof window !== 'undefined' ? localStorage.getItem('token') : null);
 
+// Long stories are clamped with a "Read more" toggle so the feed stays scannable.
+function StoryText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 420 || text.split('\n').length > 6;
+  return (
+    <div className="mt-1.5">
+      <p className={`text-sm text-ink/75 leading-relaxed whitespace-pre-line ${long && !open ? 'line-clamp-6' : ''}`}>{text}</p>
+      {long && (
+        <button onClick={() => setOpen((o) => !o)} className="mt-1 text-xs font-medium text-gold-deep hover:underline">
+          {open ? 'Show less' : 'Read more'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function TestimoniesPage() {
   // ---- feed ----
   const [items, setItems] = useState<Testimony[]>([]);
@@ -156,26 +172,34 @@ export default function TestimoniesPage() {
     }
     setSubmitting(true);
     setFormError('');
+    if (mediaMode !== 'none' && !mediaUrl.trim()) {
+      setFormError(mediaMode === 'upload' ? 'Finish uploading your file, or choose "No media".' : 'Paste the media link, or choose "No media".');
+      setSubmitting(false);
+      return;
+    }
+    const hasMedia = mediaMode !== 'none' && !!mediaUrl.trim();
     const payload = {
       title: title.trim(),
       story,
       category: formCategory,
       is_anonymous: isAnonymous,
-      media_url: mediaMode === 'none' ? null : mediaUrl.trim() || null,
+      media_url: hasMedia ? mediaUrl.trim() : null,
       media_public_id: mediaMode === 'upload' ? mediaPublicId : null,
-      media_type: mediaMode === 'none' || !mediaUrl.trim() ? null : mediaType,
+      media_type: hasMedia ? mediaType : null,
       prayer_id: prayerId,
     };
     try {
       if (editingId) {
-        await api.patch(`/api/testimonies/${editingId}`, payload);
+        // media_url "" removes media; edits used to drop media changes entirely
+        await api.patch(`/api/testimonies/${editingId}`, { ...payload, media_url: hasMedia ? payload.media_url : '' });
       } else {
         await api.post('/api/testimonies', payload);
       }
       resetForm();
       setFormOpen(false);
-      setMineMode(true); // show the pending item right away
-      fetchFeed(1);
+      // show the pending item right away (the old code re-fetched the Community feed by mistake)
+      if (mineMode) fetchFeed(1);
+      else setMineMode(true);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not save your testimony.');
     } finally {
@@ -328,7 +352,7 @@ export default function TestimoniesPage() {
               </label>
               <div className="flex gap-2 w-full sm:w-auto">
                 {editingId && (
-                  <button type="button" onClick={resetForm} className={btn('secondary', 'px-4 py-2.5')}>
+                  <button type="button" onClick={() => { resetForm(); setFormOpen(false); }} className={btn('secondary', 'px-4 py-2.5')}>
                     Cancel edit
                   </button>
                 )}
@@ -342,9 +366,11 @@ export default function TestimoniesPage() {
                 </button>
               </div>
             </div>
-            {!editingId && (
-              <p className="text-xs text-ink/45">Testimonies are reviewed by a moderator before they appear on the public feed.</p>
-            )}
+            <p className="text-xs text-ink/45">
+              {editingId
+                ? 'Saving changes sends your testimony back to a moderator, so it leaves the public feed until it is approved again.'
+                : 'Testimonies are reviewed by a moderator before they appear on the public feed.'}
+            </p>
           </form>
         </Card>
       )}
@@ -401,7 +427,7 @@ export default function TestimoniesPage() {
                 )}
               </div>
               <h3 className="font-display text-lg text-ink">{t.title}</h3>
-              <p className="text-sm text-ink/75 leading-relaxed mt-1.5 whitespace-pre-line">{t.story}</p>
+              <StoryText text={t.story} />
               {t.media_url && (
                 t.media_type === 'video' ? (
                   <video src={t.media_url} controls preload="metadata" className="w-full rounded-xl mt-3 max-h-96 bg-black" />
@@ -411,7 +437,7 @@ export default function TestimoniesPage() {
               )}
               <div className="flex items-center justify-between mt-4 pt-3 border-t border-ink/5">
                 <span className="text-xs text-ink/40">
-                  {t.author} • {t.created_at ? new Date(t.created_at).toLocaleDateString() : ''}
+                  {t.is_mine && t.is_anonymous ? `${t.author} (shared anonymously)` : t.author} • {t.created_at ? new Date(t.created_at).toLocaleDateString() : ''}
                 </span>
                 {t.is_mine && (
                   <div className="flex items-center gap-1">

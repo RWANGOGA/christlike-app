@@ -1,6 +1,25 @@
 // frontend/src/lib/api.ts
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8002';
 
+// FastAPI sends validation errors as a list ([{loc, msg}]); turn any detail
+// shape into readable text instead of "[object Object]".
+export function errorMessage(detail: unknown): string {
+  if (!detail) return '';
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d) => {
+        const item = d as { loc?: unknown[]; msg?: string };
+        const field = Array.isArray(item.loc) ? String(item.loc[item.loc.length - 1] ?? '') : '';
+        const msg = (item.msg || '').replace(/^Value error, /, '');
+        return field && field !== 'body' ? `${field.replace(/_/g, ' ')}: ${msg}` : msg;
+      })
+      .filter(Boolean)
+      .join('; ');
+  }
+  return String(detail);
+}
+
 export const api = {
   login: async (email: string, password: string) => {
     const formData = new URLSearchParams();
@@ -72,7 +91,7 @@ export const api = {
     }
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
-      throw new Error(errorData.detail || 'Request failed');
+      throw new Error(errorMessage(errorData.detail) || 'Request failed');
     }
     return res.json();
   },
@@ -97,7 +116,7 @@ export const api = {
     }
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
-      throw new Error(errorData.detail || 'Request failed');
+      throw new Error(errorMessage(errorData.detail) || 'Request failed');
     }
     return res.json();
   },
@@ -116,7 +135,7 @@ export const api = {
     });
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
-      throw new Error(errorData.detail || 'Failed to fetch data');
+      throw new Error(errorMessage(errorData.detail) || 'Failed to fetch data');
     }
     return res.json();
   },
@@ -137,7 +156,7 @@ export const api = {
     }
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
-      throw new Error(errorData.detail || 'Request failed');
+      throw new Error(errorMessage(errorData.detail) || 'Request failed');
     }
     return res.json();
   },
@@ -163,7 +182,28 @@ export const api = {
     }
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
-      throw new Error(errorData.detail || 'Upload failed');
+      throw new Error(errorMessage(errorData.detail) || 'Upload failed');
+    }
+    return res.json();
+  },
+
+  // Multipart POST with extra form fields (e.g. a recording plus consent flags).
+  postForm: async (url: string, form: FormData) => {
+    const token = localStorage.getItem('token');
+    if (!token) throw new Error('Not authenticated');
+    const res = await fetch(`${API_URL}${url}`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}` },
+      body: form,
+    });
+    if (res.status === 401) {
+      localStorage.removeItem('token');
+      window.location.href = '/';
+      throw new Error('Session expired');
+    }
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      throw new Error(errorMessage(errorData.detail) || 'Request failed');
     }
     return res.json();
   },
@@ -199,7 +239,7 @@ export const api = {
         } else if (xhr.status >= 200 && xhr.status < 300) {
           resolve(parsed);
         } else {
-          reject(new Error(parsed?.detail || 'Upload failed'));
+          reject(new Error(errorMessage(parsed?.detail) || 'Upload failed'));
         }
       };
       xhr.onerror = () => reject(new Error('Network error during upload'));

@@ -880,3 +880,169 @@ def test_groq_request_and_parsing():
     with patch.object(settings, "GROQ_API_KEY", "gsk_test"), \
          patch.object(lessons_module.httpx, "AsyncClient", lambda **kw: real_client(transport=_httpx.MockTransport(failing), **kw)):
         assert asyncio.run(lessons_module._ai_lessons("BSB", 1, plan)) is None
+
+
+# ==================== AI VOICE ====================
+import voice as voice_module
+from models import UserVoice, VoiceChapter
+
+
+def test_voice_chunking_respects_limit_and_sentences():
+    text = " ".join(f"Sentence number {i} is here." for i in range(400))
+    chunks = voice_module.split_chunks(text, limit=500)
+    assert all(len(c) <= 500 for c in chunks)
+    assert all(c.endswith(".") for c in chunks[:-1])
+    assert " ".join(chunks) == text
+
+
+def test_voice_clone_consent_permissions_and_chapter_cache(tmp_path):
+    admin = _hdr(_make_admin("va@example.com", "va"))
+    user = _hdr(_make_user("vu@example.com", "vu"))
+    calls = {"create": 0, "synth": 0, "delete": []}
+
+    async def fake_create(name, sample, filename, content_type):
+        calls["create"] += 1
+        return f"voice{calls['create']}"
+
+    async def fake_synth(voice_id, text):
+        calls["synth"] += 1
+        assert text.startswith("John, chapter 3.")
+        return b"ID3fake-mp3"
+
+    async def fake_delete(voice_id):
+        calls["delete"].append(voice_id)
+
+    sample = ("me.webm", b"x" * 30000, "audio/webm")
+    form = {"consent": "true", "own_voice": "true", "name": "Jonan"}
+    bible_module.cache.clear()
+    with patch.object(settings, "ELEVENLABS_API_KEY", ""):
+        assert client.get("/api/voice/status", headers=admin).json()["enabled"] is False
+        assert client.post("/api/voice/clone", files={"file": sample}, data=form, headers=admin).status_code == 503
+
+    with patch.object(settings, "ELEVENLABS_API_KEY", "xi_test"), patch.object(settings, "VOICE_CLONE_ALLOWED", "admins"), \
+         patch.object(settings, "VOICE_CACHE_DIR", str(tmp_path)), patch.object(settings, "VOICE_CHAPTERS_PER_DAY", 2), \
+         patch.object(settings, "CLOUDINARY_CLOUD_NAME", ""), \
+         patch.object(voice_module, "create_voice", fake_create), patch.object(voice_module, "synthesize", fake_synth), \
+         patch.object(voice_module, "delete_voice", fake_delete), patch.object(bible_module, "_fetch_json", _fake_helloao()):
+        st = client.get("/api/voice/status", headers=user).json()
+        assert st["enabled"] and not st["allowed"] and not st["has_voice"]
+        assert client.post("/api/voice/clone", files={"file": sample}, data=form, headers=user).status_code == 403
+
+        # consent required, real audio required
+        assert client.post("/api/voice/clone", files={"file": sample}, data={**form, "own_voice": "false"}, headers=admin).status_code == 400
+        assert client.post("/api/voice/clone", files={"file": ("a.txt", b"x" * 30000, "text/plain")}, data=form, headers=admin).status_code == 400
+        assert client.post("/api/voice/clone", files={"file": ("a.webm", b"x" * 100, "audio/webm")}, data=form, headers=admin).status_code == 400
+
+        made = client.post("/api/voice/clone", files={"file": sample}, data=form, headers=admin)
+        assert made.status_code == 200 and made.json()["has_voice"] and made.json()["voice"]["name"] == "Jonan"
+
+        # chapter not played before -> rendered; second time -> cached, no new synthesis
+        first = client.post("/api/voice/chapter", json={"book_id": "JHN", "chapter": 3}, headers=admin).json()
+        assert first["cached"] is False and first["url"].startswith("/api/voice/audio/")
+        again = client.post("/api/voice/chapter", json={"book_id": "jhn", "chapter": 3}, headers=admin).json()
+        assert again == {"url": first["url"], "cached": True} and calls["synth"] == 1
+        audio = client.get(first["url"])
+        assert audio.status_code == 200 and audio.content == b"ID3fake-mp3" and audio.headers["content-type"] == "audio/mpeg"
+        assert client.get("/api/voice/audio/..%2Fsecret.mp3").status_code == 404
+
+        # wiped disk cache is re-rendered instead of returning a dead link
+        for f in tmp_path.iterdir():
+            f.unlink()
+        regen = client.post("/api/voice/chapter", json={"book_id": "JHN", "chapter": 3}, headers=admin).json()
+        assert regen["cached"] is False and calls["synth"] == 2
+        assert client.get(regen["url"]).status_code == 200
+
+        # daily limit (2) counts new renders only
+        db = TestingSessionLocal()
+        uid = db.query(User).filter(User.email == "va@example.com").first().id
+        db.add(VoiceChapter(user_id=uid, provider_voice_id="voice1", translation="BSB", book_id="ROM", chapter=5,
+                            audio_url="https://x/y.mp3", storage="cloudinary", storage_key="k", characters=1))
+        db.commit(); db.close()
+        limited = client.post("/api/voice/chapter", json={"book_id": "ROM", "chapter": 8}, headers=admin)
+        assert limited.status_code == 429
+
+        # replacing the voice deletes the old clone and its cached audio
+        client.post("/api/voice/clone", files={"file": sample}, data=form, headers=admin)
+        assert calls["delete"] == ["voice1"]
+        db = TestingSessionLocal()
+        assert db.query(VoiceChapter).filter(VoiceChapter.user_id == uid).count() == 0
+        db.close()
+
+        assert client.delete("/api/voice", headers=admin).status_code == 200
+        assert calls["delete"] == ["voice1", "voice2"]
+        assert client.get("/api/voice/status", headers=admin).json()["has_voice"] is False
+        assert client.post("/api/voice/chapter", json={"book_id": "JHN", "chapter": 3}, headers=admin).status_code == 404
+    bible_module.cache.clear()
+
+
+def test_elevenlabs_requests_are_well_formed():
+    import httpx as _httpx
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/v1/voices/add":
+            return _httpx.Response(200, json={"voice_id": "abc123", "requires_verification": False})
+        return _httpx.Response(200, content=b"MP3" + str(len(seen)).encode())
+
+    real = _httpx.AsyncClient
+    with patch.object(settings, "ELEVENLABS_API_KEY", "xi_test"), \
+         patch.object(voice_module.httpx, "AsyncClient", lambda **kw: real(transport=_httpx.MockTransport(handler), **kw)):
+        vid = asyncio.run(voice_module.create_voice("Jonan", b"RIFF", "s.webm", "audio/webm"))
+        long_text = "In the beginning. " * 400
+        audio = asyncio.run(voice_module.synthesize(vid, long_text))
+    add = seen[0]
+    assert vid == "abc123" and add.headers["xi-api-key"] == "xi_test"
+    assert b'name="files"; filename="s.webm"' in add.content and b"remove_background_noise" in add.content
+    tts = seen[1:]
+    assert len(tts) >= 3 and all(r.url.path == "/v1/text-to-speech/abc123" for r in tts)
+    import json as _json
+    bodies = [_json.loads(r.content) for r in tts]
+    assert "previous_text" not in bodies[0] and "next_text" in bodies[0] and "previous_text" in bodies[-1]
+    assert all(b["model_id"] == settings.ELEVENLABS_MODEL for b in bodies)
+    assert audio.startswith(b"MP3") and audio.count(b"MP3") == len(tts)
+
+    def unauthorized(request):
+        return _httpx.Response(401, json={"detail": {"message": "invalid api key"}})
+    with patch.object(settings, "ELEVENLABS_API_KEY", "bad"), \
+         patch.object(voice_module.httpx, "AsyncClient", lambda **kw: real(transport=_httpx.MockTransport(unauthorized), **kw)):
+        try:
+            asyncio.run(voice_module.create_voice("x", b"x", "s.webm", "audio/webm"))
+            assert False, "should raise"
+        except HTTPException as exc:
+            assert exc.status_code == 502 and "ELEVENLABS_API_KEY" in exc.detail
+
+
+# ==================== PAGE BUG FIXES ====================
+def test_testimony_edit_keeps_media_changes_and_validates():
+    h = _hdr(_make_user("tm@example.com", "tm"))
+    t = client.post("/api/testimonies", json={"title": "Healed", "story": "Story", "category": "Healing"}, headers=h).json()
+    upd = client.patch(f"/api/testimonies/{t['id']}", json={"media_url": "https://cdn.example.com/a.mp3", "media_type": "audio"}, headers=h).json()
+    assert upd["media_url"] == "https://cdn.example.com/a.mp3" and upd["media_type"] == "audio"
+    assert upd["is_approved"] is False
+    gone = client.patch(f"/api/testimonies/{t['id']}", json={"media_url": ""}, headers=h).json()
+    assert gone["media_url"] is None and gone["media_type"] is None
+    assert client.patch(f"/api/testimonies/{t['id']}", json={"category": "Bogus"}, headers=h).status_code == 422
+    assert client.patch(f"/api/testimonies/{t['id']}", json={"title": "  "}, headers=h).status_code == 422
+    assert client.post("/api/testimonies", json={"title": "x", "story": "y", "media_url": "javascript:alert(1)", "media_type": "audio"}, headers=h).status_code == 422
+    assert client.post("/api/testimonies", json={"title": "x", "story": "y", "media_url": "https://a/b.mp4", "media_type": "gif"}, headers=h).status_code == 422
+
+
+def test_song_edit_can_replace_audio_and_validates_links():
+    h = _hdr(_make_user("sg@example.com", "sg"))
+    song = client.post("/api/music", json={"title": "Hymn", "artist": "Choir", "audio_url": "https://cdn/a.mp3", "duration_seconds": 100}, headers=h).json()
+    upd = client.patch(f"/api/music/{song['id']}", json={"audio_url": "https://cdn/b.mp3", "duration_seconds": 200, "artwork_url": ""}, headers=h).json()
+    assert upd["audio_url"] == "https://cdn/b.mp3" and upd["duration_seconds"] == 200 and upd["artwork_url"] is None
+    assert client.post("/api/music", json={"title": "x", "artist": "y", "audio_url": "javascript:x"}, headers=h).status_code == 422
+    assert client.post("/api/music", json={"title": " ", "artist": "y", "audio_url": "https://a/b.mp3"}, headers=h).status_code == 422
+    assert client.patch(f"/api/music/{song['id']}", json={"artwork_url": "data:image/png;base64,xx"}, headers=h).status_code == 422
+
+
+def test_deleting_prayer_linked_to_testimony_keeps_testimony():
+    h = _hdr(_make_user("pl@example.com", "pl"))
+    prayer = client.post("/api/prayer-requests", json={"content": "Need a job"}, headers=h).json()
+    t = client.post("/api/testimonies", json={"title": "Got the job", "story": "Thank God", "prayer_id": prayer["id"]}, headers=h).json()
+    assert t["prayer_id"] == prayer["id"]
+    assert client.delete(f"/api/prayer-requests/{prayer['id']}", headers=h).status_code == 200
+    mine = client.get("/api/testimonies/mine", headers=h).json()["items"]
+    assert mine[0]["id"] == t["id"] and mine[0]["prayer_id"] is None

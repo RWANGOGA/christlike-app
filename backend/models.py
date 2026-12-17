@@ -32,6 +32,7 @@ class User(Base):
     prayer_requests = relationship("PrayerRequest", back_populates="user")
     highlights = relationship("VerseHighlight", back_populates="user")
     bible_lessons = relationship("BibleLesson", back_populates="user", cascade="all, delete-orphan")
+    voice = relationship("UserVoice", back_populates="user", uselist=False, cascade="all, delete-orphan")
     chat_messages = relationship("ChatMessage", back_populates="sender")
     testimonies = relationship("Testimony", back_populates="user")
     uploaded_songs = relationship("Song", back_populates="uploader")
@@ -222,6 +223,44 @@ class BibleLesson(Base):
     accepted_at = Column(DateTime(timezone=True), nullable=True)
 
     user = relationship("User", back_populates="bible_lessons")
+
+class UserVoice(Base):
+    """A user's AI clone of their *own* voice (ElevenLabs). One per user.
+    The recording itself is never stored here: it goes straight to the
+    provider, and only the provider's voice id is kept."""
+    __tablename__ = "user_voices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True)
+    provider = Column(String(20), nullable=False, default="elevenlabs")
+    provider_voice_id = Column(String(100), nullable=False)
+    name = Column(String(120), nullable=False)
+    consent_text = Column(Text, nullable=False)          # what the user agreed to
+    consented_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User", back_populates="voice")
+
+
+class VoiceChapter(Base):
+    """One Bible chapter rendered in a user's cloned voice (cached audio)."""
+    __tablename__ = "voice_chapters"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    provider_voice_id = Column(String(100), nullable=False)
+    translation = Column(String(20), nullable=False)
+    book_id = Column(String(10), nullable=False)
+    chapter = Column(Integer, nullable=False)
+    audio_url = Column(String(500), nullable=False)
+    storage = Column(String(20), nullable=False)          # 'cloudinary' | 'disk'
+    storage_key = Column(String(255), nullable=False)     # Cloudinary public_id or disk filename
+    characters = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+    __table_args__ = (
+        UniqueConstraint('provider_voice_id', 'translation', 'book_id', 'chapter', name='_voice_chapter_uc'),
+    )
 
 class UserNote(Base):
     __tablename__ = "user_notes"

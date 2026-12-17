@@ -13,10 +13,11 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 | **Bible reader** (`/bible`) | BSB and KJV text, chapter navigation across books, deep links (`/bible?book=JHN&chapter=3&verse=16&translation=KJV`) |
 | **Listening** | KJV narrator recordings, or browser text-to-speech for any translation; speed, sleep timer, lock-screen controls. Playback stays in the chapter you chose and asks before moving on (auto-continue is an opt-in setting) |
 | **Chapter lessons** | Lessons drawn from the chapter you're reading, each linked to related passages in other books. Review the drafts, then accept or discard each one; kept lessons live in `/lessons` with your own reflection |
-| **Highlights & notes** | Six marker colours over any verse range, with a note; one highlight per verse (a new one replaces what it overlaps); browse them all at `/highlights` |
+| **Read in your own voice** | Record yourself once (about a minute) and the Bible is read to you in an AI clone of your voice (ElevenLabs). Consent-gated, live recording only, delete any time |
+| **Highlights & notes** | Six marker colours over any verse range, with a note; one highlight per verse (a new one replaces what it overlaps). `/highlights` shows the verse text, filters by colour, searches, and lets you edit notes and colours in place |
 | **Devotions, sermons, facts** | Admin-published content; devotions can be marked read |
 | **Prayer wall** | Anonymous or named requests, one "I prayed" per person, mark answered with a praise note |
-| **Testimonies & music** | User uploads (text, audio, video) go through admin approval |
+| **Testimonies & music** | User uploads (text, audio, video) go through admin approval; edits go back to review. A mini player keeps worship music playing across pages |
 | **Community chat** | WebSocket chat with history and file sharing (files expire after 30 days) |
 | **Progress** | Daily streaks and an opt-in leaderboard |
 | **Admin** (`/admin`) | Content publishing, moderation, users, "view as user" |
@@ -30,6 +31,17 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 - The narrator host is set by `NEXT_PUBLIC_BIBLE_AUDIO_BASE_URL`. If a recording is missing or the host is down, playback falls back to text-to-speech.
 - **End of chapter:** listening stops at the end of the chapter you picked and shows *"You finished John 3. Continue to John 4?"*. Turn on *Continue to the next chapter automatically* in playback settings to skip the question.
 - **Highlights** are stored by reference (translation + book + chapter + verse range), so BSB and KJV highlights are kept separately.
+
+## Read the Bible in your own voice
+
+In the reader's player, choose **Use my voice** (`backend/voice.py`, `frontend/src/components/VoiceStudio.tsx`):
+
+1. **Consent.** The user confirms it is their own voice and agrees to the AI voice. Recording happens live in the browser (no file uploads), so people can only clone themselves.
+2. **Record about a minute.** They read the consent statement plus Psalm 23 aloud (minimum 45 seconds). The recording goes straight to ElevenLabs (`POST /v1/voices/add`) and is **not stored** by CHRIST-LIKE; only the voice id is kept, with the consent text and time.
+3. **Listen.** With **My voice** selected, each chapter is generated on first play (`POST /v1/text-to-speech/{voice_id}`, in chunks with surrounding text for smooth joins), then cached in Cloudinary (or on disk without Cloudinary). Replays are free and instant. It reads whichever translation is on screen.
+4. **Manage.** Re-record or **Delete my voice** removes the clone at ElevenLabs and all cached chapter audio.
+
+Costs are controlled by `VOICE_CLONE_ALLOWED` (default `admins`; set `all` to offer it to everyone), `VOICE_CHAPTERS_PER_DAY` (new chapters per user per 24 hours, default 15) and at most 3 voice creations per user per day.
 
 ## Chapter lessons
 
@@ -108,6 +120,11 @@ All secrets live in `.env` (git-ignored). See [`.env.example`](.env.example) and
 | `GROQ_API_KEY` | Optional. Enables AI-written chapter lessons (get one at console.groq.com). |
 | `GROQ_MODEL` | Groq model for lessons (default `llama-3.3-70b-versatile`). |
 | `LESSONS_PER_HOUR` | Lesson generations per user per hour (default 10). |
+| `ELEVENLABS_API_KEY` | Enables "Read in your own voice". Empty hides the feature. |
+| `ELEVENLABS_MODEL` | Voice model (default `eleven_multilingual_v2`). |
+| `VOICE_CLONE_ALLOWED` | `admins` (default) or `all`: who may create a voice. |
+| `VOICE_CHAPTERS_PER_DAY` | New chapters each user can generate per 24 hours (default 15). |
+| `VOICE_CACHE_DIR` | Where chapter audio is cached when Cloudinary isn't set (default `/tmp/voice_cache`). |
 | `PASSWORD_RESET_TTL_MINUTES` | Reset-link lifetime (default 60). |
 | `BREVO_API_KEY`, `MAIL_FROM` | Password-reset emails. |
 | `CLOUDINARY_*` | Media uploads. Without them the UI falls back to pasting links. |
@@ -139,6 +156,7 @@ backend/
   main.py            all API routes
   bible.py           Bible text, headings + cross references proxy and cache (helloao)
   lessons.py         chapter lesson engine (cross references + optional Groq)
+  voice.py           AI voice clone + chapter audio (ElevenLabs)
   models.py          SQLAlchemy models
   schemas.py         request/response models
   auth.py            JWT login, password hashing
@@ -163,7 +181,7 @@ pip install -r requirements.txt pytest
 python -m pytest -q test_app.py
 ```
 
-The suite uses a throw-away SQLite database and mocks the Bible API and Groq, so it needs no network, API keys or Postgres.
+The suite uses a throw-away SQLite database and mocks the Bible API, Groq and ElevenLabs, so it needs no network, API keys or Postgres.
 
 ## Credits
 

@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
     LESSONS_PER_HOUR: int = 10  # generations per user per hour
 
+    # AI voice cloning (ElevenLabs). Empty key = feature hidden.
+    ELEVENLABS_API_KEY: str = ""
+    ELEVENLABS_BASE_URL: str = "https://api.elevenlabs.io"
+    ELEVENLABS_MODEL: str = "eleven_multilingual_v2"
+    VOICE_CLONE_ALLOWED: str = "admins"     # "admins" or "all": who may create a voice (it costs money)
+    VOICE_CHAPTERS_PER_DAY: int = 15         # new chapters generated per user per day (cached ones are free)
+    VOICE_SAMPLE_MAX_MB: int = 15
+    VOICE_CACHE_DIR: str = "/tmp/voice_cache"  # used when Cloudinary isn't configured
+
     PASSWORD_RESET_TTL_MINUTES: int = 60
 
     CHAT_UPLOAD_DIR: str = "/tmp/chat_uploads"

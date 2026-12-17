@@ -113,11 +113,17 @@ export default function MusicPage() {
     }));
 
   const playFrom = (song: Song) => {
+    // Pressing play on the song that's already loaded just pauses/resumes it.
+    if (player.current?.id === song.id) {
+      player.toggle();
+      return;
+    }
     const queue = playable(songs);
     const startIdx = queue.findIndex((q) => q.id === song.id);
     player.playQueue(queue, Math.max(0, startIdx));
-    setOpenSong(song);
-    setSongs((prev) => prev.map((s) => (s.id === song.id ? { ...s, play_count: s.play_count + 1 } : s)));
+    if (song.is_approved) {
+      setSongs((prev) => prev.map((s) => (s.id === song.id ? { ...s, play_count: s.play_count + 1 } : s)));
+    }
   };
 
   const toggleFavorite = async (song: Song) => {
@@ -125,6 +131,7 @@ export default function MusicPage() {
     try {
       const data = await api.post(`/api/music/${song.id}/favorite`, {});
       setSongs((prev) => prev.map((s) => (s.id === song.id ? { ...s, is_favorite: data.favorited } : s)));
+      setOpenSong((o) => (o && o.id === song.id ? { ...o, is_favorite: data.favorited } : o));
       if (view === 'favorites' && !data.favorited) {
         setSongs((prev) => prev.filter((s) => s.id !== song.id));
       }
@@ -149,6 +156,8 @@ export default function MusicPage() {
       genre: song.genre, lyrics: song.lyrics || '', artwork_url: song.artwork_url || '',
       audio_url: song.audio_url,
     });
+    setAudioPublicId(null);
+    setDurationSeconds(song.duration_seconds);
     setFormOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -189,11 +198,17 @@ export default function MusicPage() {
       duration_seconds: durationSeconds,
     };
     try {
-      if (editingId) await api.patch(`/api/music/${editingId}`, payload);
-      else await api.post('/api/music', payload);
+      if (editingId) {
+        // "" removes the artwork; the track only changes if a new one was given
+        await api.patch(`/api/music/${editingId}`, { ...payload, album: f.album.trim(), artwork_url: f.artwork_url.trim() });
+      } else {
+        await api.post('/api/music', payload);
+      }
       resetForm();
       setFormOpen(false);
-      setView('mine');
+      // already on "My Uploads"? the view won't change, so reload it explicitly
+      if (view === 'mine') fetchSongs(1);
+      else setView('mine');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not save the song.');
     } finally {
@@ -205,12 +220,21 @@ export default function MusicPage() {
     if (!confirm(`Delete "${song.title}" from the library?`)) return;
     try {
       await api.del(`/api/music/${song.id}`);
+      if (player.current?.id === song.id) player.close();
       setSongs((prev) => prev.filter((s) => s.id !== song.id));
+      setOpenSong((o) => (o?.id === song.id ? null : o));
       setTotal((t) => Math.max(0, t - 1));
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Could not delete.');
     }
   };
+
+  useEffect(() => {
+    if (!openSong) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpenSong(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [openSong]);
 
   const fmtDur = (s: Song) =>
     s.duration_seconds ? `${Math.floor(s.duration_seconds / 60)}:${String(s.duration_seconds % 60).padStart(2, '0')}` : '';
@@ -255,10 +279,10 @@ export default function MusicPage() {
                   </div>
                   <span className="text-xs text-ink/60 tabular-nums">{uploadProgress}%</span>
                 </div>
-              ) : cloudReady && !editingId ? (
+              ) : cloudReady ? (
                 <label className="flex items-center gap-2 px-4 py-3 rounded-lg border border-dashed border-ink/25 text-sm text-ink/60 hover:border-gold cursor-pointer transition">
                   <Upload className="w-4 h-4" />
-                  {f.audio_url && audioPublicId ? 'Uploaded ✓ — choose another to replace' : 'Choose audio file (mp3, m4a, ogg…)'}
+                  {f.audio_url && audioPublicId ? 'Uploaded ✓ — choose another to replace' : editingId ? 'Upload a new audio file to replace the track' : 'Choose audio file (mp3, m4a, ogg…)'}
                   <input type="file" accept="audio/*" className="hidden" onChange={(e) => handleAudioFile(e.target.files?.[0] || null)} />
                 </label>
               ) : null}
@@ -344,26 +368,26 @@ export default function MusicPage() {
               const isCurrent = player.current?.id === s.id;
               return (
                 <div key={s.id} className="bg-cream rounded-2xl border border-ink/[0.06] overflow-hidden group">
-                  <button onClick={() => setOpenSong(s)} className="block w-full text-left">
-                    <div className="aspect-square bg-gradient-to-br from-ink to-night relative">
+                  <div className="aspect-square bg-gradient-to-br from-ink to-night relative">
+                    <button onClick={() => setOpenSong(s)} className="absolute inset-0 w-full h-full" aria-label={`Open ${s.title}`}>
                       {s.artwork_url ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img src={s.artwork_url} alt="" className="w-full h-full object-cover" />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center">
+                        <span className="w-full h-full flex items-center justify-center">
                           <Music className="w-10 h-10 text-gold/50" strokeWidth={1.25} />
-                        </div>
+                        </span>
                       )}
+                    </button>
                       {!s.is_approved && (
-                        <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 text-white text-[10px] font-medium">
+                        <span className="pointer-events-none absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 text-white text-[10px] font-medium">
                           <Clock className="w-3 h-3" /> Pending review
                         </span>
                       )}
-                      <span
-                        onClick={(e) => { e.stopPropagation(); playFrom(s); }}
-                        className="absolute bottom-2 right-2 w-10 h-10 rounded-full bg-gold flex items-center justify-center shadow-lg translate-y-1 opacity-90 group-hover:opacity-100 group-hover:translate-y-0 transition"
-                        role="button"
-                        aria-label={`Play ${s.title}`}
+                      <button
+                        onClick={() => playFrom(s)}
+                        className="absolute bottom-2 right-2 w-10 h-10 rounded-full bg-gold flex items-center justify-center shadow-lg translate-y-1 opacity-90 group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100 transition"
+                        aria-label={isCurrent && player.isPlaying ? `Pause ${s.title}` : `Play ${s.title}`}
                       >
                         {isCurrent && player.isPlaying ? (
                           <span className="flex items-end gap-0.5 h-4">
@@ -374,9 +398,8 @@ export default function MusicPage() {
                         ) : (
                           <Play className="w-4 h-4 text-night ml-0.5" fill="currentColor" />
                         )}
-                      </span>
-                    </div>
-                  </button>
+                      </button>
+                  </div>
                   <div className="p-3">
                     <p className="text-sm font-medium text-ink truncate">{s.title}</p>
                     <p className="text-xs text-ink/50 truncate">{s.artist}</p>
@@ -405,7 +428,7 @@ export default function MusicPage() {
               );
             })}
           </div>
-          {view === 'library' && songs.length < total && (
+          {view !== 'favorites' && songs.length < total && (
             <div className="text-center pt-6">
               <button onClick={() => fetchSongs(page + 1, true)} disabled={loading} className={btn('secondary', 'px-5 py-2.5')}>
                 {loading ? 'Loading…' : `Load more (${total - songs.length} remaining)`}
@@ -417,8 +440,8 @@ export default function MusicPage() {
 
       {/* Song modal: lyrics scroll while the persistent player keeps playing */}
       {openSong && (
-        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4" onClick={() => setOpenSong(null)}>
-          <div className="bg-cream w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4 pb-20 sm:pb-24" onClick={() => setOpenSong(null)}>
+          <div className="bg-cream w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={openSong.title}>
             <div className="flex items-start gap-3 p-4 md:p-5 border-b border-ink/[0.06]">
               <div className="w-16 h-16 rounded-xl bg-gradient-to-br from-ink to-night flex items-center justify-center flex-shrink-0 overflow-hidden">
                 {openSong.artwork_url ? (
@@ -440,7 +463,7 @@ export default function MusicPage() {
             <div className="flex items-center gap-3 px-4 md:px-5 py-3 border-b border-ink/[0.06]">
               <button onClick={() => playFrom(openSong)} className={btn('gold', 'rounded-full px-4 py-2')}>
                 <Play className="w-4 h-4" fill="currentColor" />
-                {player.current?.id === openSong.id && player.isPlaying ? 'Playing' : 'Play'}
+                {player.current?.id === openSong.id && player.isPlaying ? 'Pause' : 'Play'}
               </button>
               <button onClick={() => toggleFavorite(openSong)}
                 className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-sm font-medium transition ${

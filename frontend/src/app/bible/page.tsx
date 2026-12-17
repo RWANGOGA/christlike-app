@@ -2,15 +2,19 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Sidebar from '@/components/Sidebar';
 import ChapterLessons from '@/components/ChapterLessons';
+import VoiceStudio, { type VoiceStatus } from '@/components/VoiceStudio';
+import { api } from '@/lib/api';
 import {
   BookOpen, Play, Pause, Square, Volume2, Settings2, ChevronDown,
-  StickyNote, Trash2, Moon, SkipBack, SkipForward, Headphones,
+  StickyNote, Trash2, Moon, SkipBack, SkipForward, Headphones, AudioLines,
 } from 'lucide-react';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8002';
 
 // BSB = modern English (default). KJV = matches the narrator recordings.
 type Translation = 'BSB' | 'KJV';
+// narrator = KJV recordings, tts = browser speech, myvoice = the reader's AI voice clone
+type AudioMode = 'narrator' | 'tts' | 'myvoice';
 const TRANSLATIONS: { id: Translation; label: string }[] = [
   { id: 'BSB', label: 'BSB' },
   { id: 'KJV', label: 'KJV' },
@@ -99,7 +103,10 @@ export default function BibleReader() {
 
   // ---- audio (shared) ----
   // The narrator reads KJV, so it is only offered while KJV text is shown.
-  const [mode, setMode] = useState<'narrator' | 'tts'>('tts');
+  const [mode, setMode] = useState<AudioMode>('tts');
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [voiceStudioOpen, setVoiceStudioOpen] = useState(false);
+  const [voicePreparing, setVoicePreparing] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
   const [speechRate, setSpeechRate] = useState(1);
@@ -173,6 +180,16 @@ export default function BibleReader() {
     jumpVerseRef.current = Number(params.get('verse')) || null;
     setSelectedBookId(b.toUpperCase());
     setChapter(ch);
+  }, []);
+
+  // AI voice availability for the signed-in reader
+  useEffect(() => {
+    if (!getToken()) return;
+    let cancelled = false;
+    api.get('/api/voice/status')
+      .then((s: VoiceStatus) => { if (!cancelled) setVoiceStatus(s); })
+      .catch(() => {});
+    return () => { cancelled = true; };
   }, []);
 
   // 1. Fetch the list of books on mount
@@ -334,7 +351,11 @@ export default function BibleReader() {
     try { localStorage.setItem(TRANSLATION_KEY, t); } catch {}
   };
 
-  const chooseMode = (m: 'narrator' | 'tts') => {
+  const chooseMode = (m: AudioMode) => {
+    if (m === 'myvoice' && !voiceStatus?.has_voice) {
+      setVoiceStudioOpen(true);
+      return;
+    }
     stopAllAudio();
     setMode(m);
     if (m === 'narrator' && translation !== 'KJV') {
@@ -374,8 +395,31 @@ export default function BibleReader() {
     setIsPlaying(true);
   };
 
+  const playMyVoice = async () => {
+    if (!selectedBookId || chapter === null) return;
+    const el = audioRef.current;
+    if (!el) return;
+    setVoicePreparing(true);
+    try {
+      const res: { url: string } = await api.post('/api/voice/chapter', { translation, book_id: selectedBookId, chapter });
+      el.src = res.url.startsWith('/') ? `${API_URL}${res.url}` : res.url;
+      el.playbackRate = rateRef.current;
+      await el.play();
+      setIsPlaying(true);
+      api.get('/api/voice/status').then(setVoiceStatus).catch(() => {});
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not play this chapter in your voice.');
+    } finally {
+      setVoicePreparing(false);
+    }
+  };
+
   const startPlayback = () => {
     if (versesRef.current.length === 0) return;
+    if (mode === 'myvoice') {
+      playMyVoice();
+      return;
+    }
     if (mode === 'narrator' && selectedBookId && chapter !== null) {
       const el = audioRef.current;
       if (!el) return;
@@ -393,7 +437,7 @@ export default function BibleReader() {
   const handlePlayPause = () => {
     setChapterDone(false);
     if (isPlaying) {
-      if (mode === 'narrator') audioRef.current?.pause();
+      if (mode !== 'tts') audioRef.current?.pause();
       else synth.current?.pause();
       setIsPlaying(false);
       return;
@@ -403,7 +447,7 @@ export default function BibleReader() {
       setIsPlaying(true);
       return;
     }
-    if (mode === 'narrator' && audioRef.current?.src) {
+    if (mode !== 'tts' && audioRef.current?.getAttribute('src')) {
       audioRef.current.play();
       setIsPlaying(true);
       return;
@@ -452,7 +496,7 @@ export default function BibleReader() {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !selectedBook || chapter === null) return;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: `${selectedBook.name} ${chapter}`,
-      artist: `CHRIST-LIKE Bible (${translation}, ${mode === 'narrator' ? 'narrator' : 'Text-to-Speech'})`,
+      artist: `CHRIST-LIKE Bible (${translation}, ${mode === 'narrator' ? 'narrator' : mode === 'myvoice' ? 'my voice' : 'Text-to-Speech'})`,
     });
     navigator.mediaSession.setActionHandler('play', () => startPlayback());
     navigator.mediaSession.setActionHandler('pause', () => handlePlayPause());
@@ -695,8 +739,8 @@ export default function BibleReader() {
         {verses.length > 0 && (
           <div className="bg-cream p-4 rounded-xl border border-ink/[0.06] mb-6">
             {/* mode toggle */}
-            <div className="flex items-center gap-2 mb-4">
-              <div className="inline-flex rounded-full bg-ink/5 p-1">
+            <div className="flex flex-wrap items-center gap-2 mb-4">
+              <div className="inline-flex flex-wrap rounded-full bg-ink/5 p-1">
                 <button
                   onClick={() => chooseMode('narrator')}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
@@ -713,6 +757,16 @@ export default function BibleReader() {
                 >
                   <Volume2 className="w-3.5 h-3.5" /> Speech ({translation})
                 </button>
+                {voiceStatus?.enabled && (voiceStatus.has_voice || voiceStatus.allowed) && (
+                  <button
+                    onClick={() => chooseMode('myvoice')}
+                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
+                      mode === 'myvoice' ? 'bg-ink text-cream' : 'text-ink/60'
+                    }`}
+                  >
+                    <AudioLines className="w-3.5 h-3.5" /> {voiceStatus.has_voice ? 'My voice' : 'Use my voice'}
+                  </button>
+                )}
               </div>
               {sleepMin !== null && (
                 <span className="ml-auto inline-flex items-center gap-1 text-xs text-gold font-medium">
@@ -762,7 +816,7 @@ export default function BibleReader() {
                 <SkipForward className="w-4 h-4 text-ink" />
               </button>
 
-              {mode === 'narrator' ? (
+              {mode !== 'tts' ? (
                 <div className="flex items-center gap-2 flex-1 min-w-[160px]">
                   <span className="text-xs text-ink/50 tabular-nums w-10">{fmt(audioTime)}</span>
                   <input
@@ -783,6 +837,13 @@ export default function BibleReader() {
                 </div>
               )}
             </div>
+
+            {voicePreparing && (
+              <div className="mt-4 flex items-center gap-3 rounded-xl bg-white border border-ink/10 px-4 py-3 text-sm text-ink/70" role="status">
+                <span className="w-4 h-4 border-2 border-ink/20 border-t-gold rounded-full animate-spin" />
+                Preparing {selectedBook?.name} {chapter} in your voice… the first play of a chapter can take up to a minute.
+              </div>
+            )}
 
             {chapterDone && (
               <div className="mt-4 rounded-xl bg-white border border-gold/30 p-4 flex flex-col sm:flex-row sm:items-center gap-3" role="status">
@@ -849,6 +910,16 @@ export default function BibleReader() {
                     )}
                   </div>
                 </div>
+
+                {mode === 'myvoice' && voiceStatus?.voice && (
+                  <div className="flex items-center justify-between gap-4">
+                    <span>
+                      <span className="text-xs font-medium text-ink/70 block">Reading voice: {voiceStatus.voice.name}</span>
+                      <span className="text-xs text-ink/45">{voiceStatus.chapters_last_24h} of {voiceStatus.daily_limit} new chapters in the last 24 hours</span>
+                    </span>
+                    <button onClick={() => setVoiceStudioOpen(true)} className="text-xs font-medium text-gold-deep hover:underline">Manage</button>
+                  </div>
+                )}
 
                 <label className="flex items-center justify-between gap-4 cursor-pointer">
                   <span>
@@ -1027,12 +1098,29 @@ export default function BibleReader() {
           onError={() => {
             // removeAttribute('src') also fires error — ignore that case
             if (!audioRef.current?.getAttribute('src')) return;
-            // No narrator file for this book/chapter — fall back to TTS.
             setIsPlaying(false);
+            if (mode === 'myvoice') {
+              showToast('Could not play your voice recording for this chapter. Please try again.');
+              return;
+            }
+            // No narrator file for this book/chapter — fall back to TTS.
             setMode('tts');
             showToast('Narrator audio unavailable for this chapter — switched to Text-to-Speech.');
           }}
         />
+
+        {voiceStudioOpen && voiceStatus && (
+          <VoiceStudio
+            open
+            status={voiceStatus}
+            onClose={() => setVoiceStudioOpen(false)}
+            onChanged={(s) => {
+              setVoiceStatus(s);
+              if (s.has_voice) { stopAllAudio(); setMode('myvoice'); }
+              else if (mode === 'myvoice') { stopAllAudio(); setMode('tts'); }
+            }}
+          />
+        )}
 
         {toast && (
           <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 bg-ink text-cream text-sm px-4 py-2.5 rounded-xl shadow-lg max-w-[90vw]">

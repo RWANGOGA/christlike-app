@@ -1,6 +1,6 @@
 # backend/main.py
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.responses import JSONResponse, FileResponse
@@ -23,7 +23,8 @@ from models import (
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
     UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile,
-    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson
+    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson,
+    UserVoice, VoiceChapter,
 )
 from schemas import (
     UserCreate, UserLogin, Token, UserResponse,
@@ -34,7 +35,7 @@ from schemas import (
     UserNoteCreate, UserNoteUpdate, ChatMessageIn,
     VerseHighlightCreate, VerseHighlightUpdate, PrayerAnswerUpdate,
     TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate,
-    LessonGenerateRequest, LessonUpdate,
+    LessonGenerateRequest, LessonUpdate, VoiceChapterRequest,
 )
 from auth import (
     verify_password,
@@ -49,6 +50,7 @@ from logging_middleware import RequestLoggingMiddleware
 from rate_limit import RateLimitMiddleware, rate_limiter, parse_rate
 import bible
 import lessons as lesson_engine
+import voice as voice_engine
 from chat import manager, UPLOAD_DIR, ALLOWED_EXTENSIONS, active_connections, cleanup_expired_files, is_expired
 
 logger = logging.getLogger("christlike.api")
@@ -506,6 +508,142 @@ def discard_lesson(
     db.commit()
     return {"message": "Lesson discarded"}
 
+# ==================== AI VOICE (read the Bible in your own voice) ====================
+# See voice.py. The user's recording goes straight to ElevenLabs and is never
+# stored here; only the provider's voice id is kept.
+
+def _voice_status(user: User, db: Session) -> dict:
+    v = db.query(UserVoice).filter(UserVoice.user_id == user.id).first()
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    used = db.query(VoiceChapter).filter(VoiceChapter.user_id == user.id, VoiceChapter.created_at >= since).count()
+    return {
+        "enabled": voice_engine.enabled(),
+        "allowed": voice_engine.user_may_clone(user),
+        "has_voice": v is not None,
+        "voice": {"name": v.name, "created_at": v.created_at.isoformat() if v.created_at else None} if v else None,
+        "chapters_last_24h": used,
+        "daily_limit": settings.VOICE_CHAPTERS_PER_DAY,
+        "consent_statement": voice_engine.CONSENT_STATEMENT,
+    }
+
+@app.get("/api/voice/status")
+def get_voice_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _voice_status(current_user, db)
+
+@app.post("/api/voice/clone")
+async def create_my_voice(
+    file: UploadFile = File(...),
+    consent: bool = Form(False),
+    own_voice: bool = Form(False),
+    name: str = Form(""),
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Create (or replace) the signed-in user's voice clone from a recording
+    of *their own* voice made in the browser."""
+    if not voice_engine.enabled():
+        raise HTTPException(status_code=503, detail="Voice cloning is not set up on this server.")
+    if not voice_engine.user_may_clone(current_user):
+        raise HTTPException(status_code=403, detail="Voice cloning is not available for your account yet.")
+    if not (consent and own_voice):
+        raise HTTPException(status_code=400, detail="Please confirm this is your own voice and that you agree to the AI voice.")
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in voice_engine.ALLOWED_SAMPLE_TYPES:
+        raise HTTPException(status_code=400, detail="Please record with the built-in recorder (audio format not supported).")
+    sample = await file.read()
+    if len(sample) < 20 * 1024:
+        raise HTTPException(status_code=400, detail="That recording is too short. Read the whole passage (about a minute).")
+    if len(sample) > settings.VOICE_SAMPLE_MAX_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"Recording too large (max {settings.VOICE_SAMPLE_MAX_MB} MB).")
+    if not rate_limiter.is_allowed(f"voice-clone:{current_user.id}", 3, 24 * 3600):
+        raise HTTPException(status_code=429, detail="You can create a new voice 3 times a day. Please try again tomorrow.")
+
+    display = (name.strip() or current_user.username)[:80]
+    new_id = await voice_engine.create_voice(f"{display} (CHRIST-LIKE #{current_user.id})", sample, file.filename or "sample.webm", content_type)
+
+    old = db.query(UserVoice).filter(UserVoice.user_id == current_user.id).first()
+    if old:
+        old_id = old.provider_voice_id
+        await _clear_voice_audio(db, current_user.id)
+        db.delete(old)
+        db.flush()
+        await voice_engine.delete_voice(old_id)
+    db.add(UserVoice(
+        user_id=current_user.id, provider_voice_id=new_id, name=display,
+        consent_text=voice_engine.CONSENT_STATEMENT, consented_at=datetime.now(timezone.utc),
+    ))
+    db.commit()
+    return _voice_status(current_user, db)
+
+async def _clear_voice_audio(db: Session, user_id: int) -> None:
+    for row in db.query(VoiceChapter).filter(VoiceChapter.user_id == user_id).all():
+        await voice_engine.remove_audio(row.storage, row.storage_key)
+        db.delete(row)
+
+@app.delete("/api/voice")
+async def delete_my_voice(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Delete the voice clone everywhere: provider, cached audio and our record."""
+    v = db.query(UserVoice).filter(UserVoice.user_id == current_user.id).first()
+    if not v:
+        raise HTTPException(status_code=404, detail="You have no saved voice.")
+    voice_id = v.provider_voice_id
+    await _clear_voice_audio(db, current_user.id)
+    db.delete(v)
+    db.commit()
+    await voice_engine.delete_voice(voice_id)
+    return {"message": "Your voice was deleted."}
+
+@app.post("/api/voice/chapter")
+async def voice_chapter(
+    data: VoiceChapterRequest,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Audio URL for a chapter in the user's voice. Rendered on first play,
+    cached afterwards (cached chapters don't count toward the daily limit)."""
+    if not voice_engine.enabled():
+        raise HTTPException(status_code=503, detail="Voice reading is not set up on this server.")
+    v = db.query(UserVoice).filter(UserVoice.user_id == current_user.id).first()
+    if not v:
+        raise HTTPException(status_code=404, detail="Set up your voice first.")
+    book_id = bible.normalize_book(data.book_id)
+    chapter = bible.validate_chapter(data.chapter)
+    where = (
+        VoiceChapter.provider_voice_id == v.provider_voice_id,
+        VoiceChapter.translation == data.translation,
+        VoiceChapter.book_id == book_id,
+        VoiceChapter.chapter == chapter,
+    )
+
+    async with voice_engine.chapter_lock(f"{v.provider_voice_id}:{data.translation}:{book_id}:{chapter}"):
+        cached = db.query(VoiceChapter).filter(*where).first()
+        if cached and (cached.storage != "disk" or voice_engine.disk_path(cached.storage_key)):
+            return {"url": cached.audio_url, "cached": True}
+        if cached:  # disk cache was wiped (e.g. server restart): render again
+            db.delete(cached)
+            db.commit()
+
+        since = datetime.now(timezone.utc) - timedelta(days=1)
+        used = db.query(VoiceChapter).filter(VoiceChapter.user_id == current_user.id, VoiceChapter.created_at >= since).count()
+        if used >= settings.VOICE_CHAPTERS_PER_DAY:
+            raise HTTPException(status_code=429, detail=f"You've reached today's limit of {settings.VOICE_CHAPTERS_PER_DAY} new chapters in your voice. Chapters you've already played still work.")
+
+        audio, chars = await voice_engine.render_chapter(v.provider_voice_id, data.translation, book_id, chapter)
+        url, storage, key = await voice_engine.store_audio(audio, f"u{current_user.id}-{data.translation}-{book_id}-{chapter}-{uuid.uuid4().hex[:6]}")
+        db.add(VoiceChapter(
+            user_id=current_user.id, provider_voice_id=v.provider_voice_id, translation=data.translation,
+            book_id=book_id, chapter=chapter, audio_url=url, storage=storage, storage_key=key, characters=chars,
+        ))
+        db.commit()
+        return {"url": url, "cached": False}
+
+@app.get("/api/voice/audio/{filename}")
+def voice_audio_file(filename: str):
+    """Disk-cached chapter audio (only used when Cloudinary isn't configured).
+    Filenames are random UUIDs, so they can't be guessed."""
+    path = voice_engine.disk_path(filename)
+    if not path:
+        raise HTTPException(status_code=404, detail="Audio not found")
+    return FileResponse(str(path), media_type="audio/mpeg")
+
 # ==================== CONTENT ENDPOINTS ====================
 @app.get("/api/categories")
 def get_categories(db: Session = Depends(get_db), params: PaginationParams = Depends()):
@@ -947,6 +1085,12 @@ def mark_prayer_answered(
     db.commit()
     return {"message": "Marked as answered" if data.answered else "Moved back to the wall", "is_resolved": prayer.is_resolved}
 
+def _detach_testimonies(db: Session, prayer_id: int) -> None:
+    """Testimonies keep their story when the prayer they grew from is deleted."""
+    db.query(Testimony).filter(Testimony.prayer_id == prayer_id).update(
+        {Testimony.prayer_id: None}, synchronize_session=False
+    )
+
 @app.delete("/api/prayer-requests/{prayer_id}")
 def delete_own_prayer(
     prayer_id: int,
@@ -957,6 +1101,7 @@ def delete_own_prayer(
         raise HTTPException(status_code=404, detail="Prayer not found")
     if prayer.user_id != current_user.id and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Only the author or an admin can delete this request.")
+    _detach_testimonies(db, prayer.id)
     db.delete(prayer)
     db.commit()
     return {"message": "Deleted"}
@@ -988,6 +1133,7 @@ def resolve_prayer(prayer_id: int, admin: User = Depends(require_admin), db: Ses
 def delete_prayer(prayer_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
     if not prayer: raise HTTPException(status_code=404, detail="Not found")
+    _detach_testimonies(db, prayer.id)
     db.delete(prayer)
     db.commit()
     return {"message": "Deleted"}
@@ -1107,6 +1253,15 @@ def update_testimony(
         testimony.category = data.category
     if data.is_anonymous is not None:
         testimony.is_anonymous = data.is_anonymous
+    if data.media_url is not None:  # "" removes the media
+        if data.media_url:
+            if data.media_type not in ("audio", "video"):
+                raise HTTPException(status_code=400, detail="media_type must be audio or video when adding media.")
+            testimony.media_url = data.media_url
+            testimony.media_type = data.media_type
+            testimony.media_public_id = data.media_public_id
+        else:
+            testimony.media_url = testimony.media_type = testimony.media_public_id = None
     # Content edits by non-admins go back through moderation.
     if not current_user.is_admin:
         testimony.is_approved = False
@@ -1300,10 +1455,19 @@ def update_song(
         raise HTTPException(status_code=404, detail="Song not found")
     if song.uploader_id != current_user.id and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Not your song.")
-    for field in ("title", "artist", "album", "genre", "lyrics", "artwork_url"):
+    for field in ("title", "artist", "album", "genre", "lyrics"):
         value = getattr(data, field)
         if value is not None:
-            setattr(song, field, value)
+            setattr(song, field, value.strip() if field in ("title", "artist", "album") else value)
+    if data.album is not None and not data.album.strip():
+        song.album = None
+    if data.artwork_url is not None:
+        song.artwork_url = data.artwork_url or None
+    if data.audio_url is not None and data.audio_url != song.audio_url:
+        # A new track was uploaded or linked (edits used to drop this silently).
+        song.audio_url = data.audio_url
+        song.audio_public_id = data.audio_public_id
+        song.duration_seconds = data.duration_seconds
     if not current_user.is_admin:
         song.is_approved = False  # metadata edits re-enter moderation
     db.commit()
