@@ -29,6 +29,7 @@ class UserResponse(BaseModel):
     faith_journey_stage: Optional[str] = None
     is_admin: bool = False
     streak_count: Optional[int] = 0
+    longest_streak: Optional[int] = 0
     show_on_leaderboard: Optional[bool] = False
     created_at: Optional[datetime] = None
 
@@ -118,16 +119,56 @@ class FactCreate(BaseModel):
     bible_reference: Optional[str] = None
     difficulty_level: Optional[str] = "Beginner"
 
+PRAYER_CATEGORIES = ["Health", "Family", "Studies & Work", "Provision", "Guidance", "Salvation", "Relationships", "Other"]
+
 class PrayerRequestCreate(BaseModel):
     content: str
     is_anonymous: bool = False
+    category: Optional[str] = None
+
+    @field_validator("content")
+    @classmethod
+    def content_ok(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("Please write your prayer request.")
+        if len(v) > 2000:
+            raise ValueError("Please keep prayer requests under 2000 characters.")
+        return v
+
+    @field_validator("category")
+    @classmethod
+    def category_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v in (None, ""):
+            return None
+        if v not in PRAYER_CATEGORIES:
+            raise ValueError(f"category must be one of {PRAYER_CATEGORIES}")
+        return v
 
 class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
+    username: Optional[str] = None
     faith_journey_stage: Optional[str] = None
     current_password: Optional[str] = None
     new_password: Optional[str] = None
     show_on_leaderboard: bool | None = None
+
+    @field_validator("username")
+    @classmethod
+    def username_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if not 2 <= len(v) <= 40:
+            raise ValueError("Username must be 2-40 characters.")
+        return v
+
+    @field_validator("new_password")
+    @classmethod
+    def password_length(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        return v
 
 class UserNoteCreate(BaseModel):
     title: str = "Untitled Note"

@@ -5,7 +5,7 @@ import {
   PageShell, PageHeader, Card, Modal, EmptyState, Field,
   btn, inputCls, textareaCls,
 } from '@/components/ui';
-import { FileText, Plus, Edit2, Trash2, Download, Save } from 'lucide-react';
+import { FileText, Plus, Edit2, Trash2, Download, Save, Search, X } from 'lucide-react';
 
 interface Note { id: number; title: string; note_text: string; created_at: string }
 
@@ -18,6 +18,10 @@ export default function NotesPage() {
   const [content, setContent] = useState('');
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [isAuthed, setIsAuthed] = useState(false);
+  const [query, setQuery] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -45,18 +49,22 @@ export default function NotesPage() {
     }
   };
 
-  const handleCreate = () => { setEditingNote(null); setTitle(''); setContent(''); setShowEditor(true); };
-  const handleEdit = (note: Note) => { setEditingNote(note); setTitle(note.title); setContent(note.note_text); setShowEditor(true); };
+  const handleCreate = () => { setSaveError(''); setEditingNote(null); setTitle(''); setContent(''); setShowEditor(true); };
+  const handleEdit = (note: Note) => { setSaveError(''); setEditingNote(note); setTitle(note.title); setContent(note.note_text); setShowEditor(true); };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
+    setSaveError('');
     try {
       if (editingNote) await api.patch(`/api/notes/${editingNote.id}`, { title, note_text: content });
       else await api.post('/api/notes', { title, note_text: content });
       setShowEditor(false);
       loadNotes();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to save note');
+      setSaveError(err instanceof Error ? err.message : 'Failed to save note');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -66,7 +74,7 @@ export default function NotesPage() {
       await api.del(`/api/notes/${id}`);
       loadNotes();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to delete note');
+      setSaveError(err instanceof Error ? err.message : 'Failed to delete note');
     }
   };
 
@@ -79,7 +87,11 @@ export default function NotesPage() {
     const a = document.createElement('a');
     a.href = url; a.download = filename; a.click();
     URL.revokeObjectURL(url);
+    setExportOpen(false);
   };
+
+  const q = query.trim().toLowerCase();
+  const shown = q ? notes.filter((n) => n.title.toLowerCase().includes(q) || n.note_text.toLowerCase().includes(q)) : notes;
 
   if (checkingAuth || loading) {
     return (
@@ -113,11 +125,11 @@ export default function NotesPage() {
             <button onClick={handleCreate} className={btn('primary', 'px-4 py-2.5')}>
               <Plus className="w-4 h-4" /> New Note
             </button>
-            <div className="relative group">
-              <button className={btn('secondary', 'px-4 py-2.5')}>
+            <div className="relative">
+              <button onClick={() => setExportOpen((o) => !o)} disabled={!notes.length} aria-expanded={exportOpen} className={btn('secondary', 'px-4 py-2.5')}>
                 <Download className="w-4 h-4" /> Export
               </button>
-              <div className="absolute right-0 mt-2 w-44 bg-white rounded-xl shadow-lg border border-ink/10 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition z-10 overflow-hidden">
+              <div className={`absolute right-0 mt-2 w-44 bg-white rounded-xl shadow-lg border border-ink/10 transition z-10 overflow-hidden ${exportOpen ? '' : 'hidden'}`}>
                 {(['txt', 'md', 'json'] as const).map((f) => (
                   <button key={f} onClick={() => handleDownload(f)} className="w-full text-left px-4 py-2.5 text-sm hover:bg-cream transition">
                     {f === 'txt' ? 'Plain Text (.txt)' : f === 'md' ? 'Markdown (.md)' : 'JSON (.json)'}
@@ -137,14 +149,21 @@ export default function NotesPage() {
           action={<button onClick={handleCreate} className={btn('primary', 'px-6 py-2.5')}><Plus className="w-4 h-4" /> Create Your First Note</button>}
         />
       ) : (
+        <>
+        <div className="relative mb-5">
+          <Search className="w-4 h-4 text-ink/35 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${notes.length} notes…`} className={`${inputCls} pl-10 pr-10`} aria-label="Search notes" />
+          {query && <button onClick={() => setQuery('')} className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-ink/40 hover:text-ink" aria-label="Clear search"><X className="w-4 h-4" /></button>}
+        </div>
+        {shown.length === 0 && <p className="text-sm text-ink/50 text-center py-10">No notes match “{query}”.</p>}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {notes.map((note) => (
+          {shown.map((note) => (
             <Card key={note.id} className="p-5 md:p-6 hover:shadow-md transition">
               <div className="flex items-start justify-between mb-3 gap-2">
                 <h3 className="font-display text-lg text-ink line-clamp-1">{note.title}</h3>
                 <div className="flex gap-1 flex-shrink-0">
-                  <button onClick={() => handleEdit(note)} className="p-1.5 rounded-lg hover:bg-ink/5 text-ink/50 transition"><Edit2 className="w-4 h-4" /></button>
-                  <button onClick={() => handleDelete(note.id)} className="p-1.5 rounded-lg hover:bg-red-50 text-red-600 transition"><Trash2 className="w-4 h-4" /></button>
+                  <button onClick={() => handleEdit(note)} aria-label={`Edit ${note.title}`} className="p-1.5 rounded-lg hover:bg-ink/5 text-ink/50 transition"><Edit2 className="w-4 h-4" /></button>
+                  <button onClick={() => handleDelete(note.id)} aria-label={`Delete ${note.title}`} className="p-1.5 rounded-lg hover:bg-red-50 text-red-600 transition"><Trash2 className="w-4 h-4" /></button>
                 </div>
               </div>
               <p className="text-sm text-ink/70 line-clamp-4 mb-4 whitespace-pre-wrap">{note.note_text}</p>
@@ -152,10 +171,12 @@ export default function NotesPage() {
             </Card>
           ))}
         </div>
+        </>
       )}
 
       <Modal open={showEditor} onClose={() => setShowEditor(false)} title={editingNote ? 'Edit Note' : 'New Note'}>
         <form onSubmit={handleSave} className="space-y-4">
+          {saveError && <p className="text-sm border rounded-xl px-4 py-3 bg-red-50 border-red-200 text-red-700">{saveError}</p>}
           <Field label="Title" required>
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Enter note title..." className={inputCls} required />
           </Field>
@@ -164,7 +185,7 @@ export default function NotesPage() {
           </Field>
           <div className="flex flex-col-reverse sm:flex-row justify-end gap-3">
             <button type="button" onClick={() => setShowEditor(false)} className={btn('secondary', 'px-5 py-2.5')}>Cancel</button>
-            <button type="submit" className={btn('primary', 'px-5 py-2.5')}><Save className="w-4 h-4" /> Save Note</button>
+            <button type="submit" disabled={saving} className={btn('primary', 'px-5 py-2.5')}><Save className="w-4 h-4" /> {saving ? 'Saving…' : 'Save Note'}</button>
           </div>
         </form>
       </Modal>

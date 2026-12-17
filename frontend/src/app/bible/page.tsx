@@ -4,9 +4,11 @@ import Sidebar from '@/components/Sidebar';
 import ChapterLessons from '@/components/ChapterLessons';
 import VoiceStudio, { type VoiceStatus } from '@/components/VoiceStudio';
 import { api } from '@/lib/api';
+import { browserTimezone } from '@/lib/push';
+import Link from 'next/link';
 import {
   BookOpen, Play, Pause, Square, Volume2, Settings2, ChevronDown,
-  StickyNote, Trash2, Moon, SkipBack, SkipForward, Headphones, AudioLines,
+  StickyNote, Trash2, Moon, SkipBack, SkipForward, Headphones, AudioLines, Check,
 } from 'lucide-react';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8002';
@@ -107,6 +109,12 @@ export default function BibleReader() {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [voiceStudioOpen, setVoiceStudioOpen] = useState(false);
   const [voicePreparing, setVoicePreparing] = useState(false);
+  // Opened from a reading plan (/bible?...&plan=gospels-30&day=3)
+  const [planCtx, setPlanCtx] = useState<{
+    planId: string; title: string; day: number; label: string; done: boolean;
+    readings: { book_id: string; book_name: string; chapter: number }[];
+  } | null>(null);
+  const [planSaving, setPlanSaving] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
   const [speechRate, setSpeechRate] = useState(1);
@@ -172,6 +180,18 @@ export default function BibleReader() {
     setTranslation(initial);
     setMode(initial === 'KJV' ? 'narrator' : 'tts');
     try { setAutoContinue(localStorage.getItem(AUTO_CONTINUE_KEY) === '1'); } catch {}
+    const planId = params.get('plan');
+    const planDay = Number(params.get('day'));
+    if (planId && Number.isInteger(planDay) && planDay > 0) {
+      const token = getToken();
+      fetch(`${API_URL}/api/plans/${encodeURIComponent(planId)}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((plan) => {
+          const d = plan?.schedule?.find((x: { day: number }) => x.day === planDay);
+          if (d) setPlanCtx({ planId, title: plan.title, day: d.day, label: d.label, done: !!d.done, readings: d.readings });
+        })
+        .catch(() => {});
+    }
     const b = params.get('book');
     const c = params.get('chapter');
     if (!b || !c) return;
@@ -228,6 +248,10 @@ export default function BibleReader() {
         const data = await res.json();
         if (Array.isArray(data)) {
           setVerses(data);
+          // remember where you stopped (Continue reading) + count today for the streak
+          if (getToken()) {
+            api.post('/users/me/reading', { translation, book_id: selectedBookId, chapter, timezone: browserTimezone() }).catch(() => {});
+          }
           if (jumpVerseRef.current) {
             const target = jumpVerseRef.current;
             jumpVerseRef.current = null;
@@ -647,6 +671,63 @@ export default function BibleReader() {
             Your pocket Bible — tap verses to highlight, listen to keep reading.
           </p>
         </header>
+
+        {planCtx && (() => {
+          const idx = planCtx.readings.findIndex((r) => r.book_id === selectedBookId && r.chapter === chapter);
+          const nextReading = idx >= 0 ? planCtx.readings[idx + 1] : planCtx.readings[0];
+          const markDone = async () => {
+            setPlanSaving(true);
+            try {
+              await api.post(`/api/plans/${planCtx.planId}/days/${planCtx.day}`, { done: true });
+              setPlanCtx({ ...planCtx, done: true });
+              showToast(`Day ${planCtx.day} done. Well done!`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not save.');
+            } finally {
+              setPlanSaving(false);
+            }
+          };
+          return (
+            <div className="mb-4 rounded-xl border border-gold/30 bg-gold/[0.07] p-4">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <Link href={`/plans/${planCtx.planId}`} className="text-xs font-semibold text-gold-deep hover:underline">
+                    {planCtx.title} · Day {planCtx.day}
+                  </Link>
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {planCtx.readings.map((r) => {
+                      const current = r.book_id === selectedBookId && r.chapter === chapter;
+                      return (
+                        <button
+                          key={`${r.book_id}${r.chapter}`}
+                          onClick={() => { setSelectedBookId(r.book_id); setChapter(r.chapter); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                          className={`px-3 py-1 rounded-full text-xs font-medium border transition ${current ? 'bg-ink text-cream border-ink' : 'bg-white border-ink/15 text-ink/70 hover:border-ink/40'}`}
+                        >
+                          {r.book_name} {r.chapter}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex gap-2 flex-shrink-0">
+                  {nextReading && (
+                    <button onClick={() => { setSelectedBookId(nextReading.book_id); setChapter(nextReading.chapter); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+                      className="px-3.5 py-2 rounded-lg border border-ink/15 bg-white text-sm font-medium text-ink hover:border-ink/40">
+                      {idx >= 0 ? 'Next' : 'Go to'}: {nextReading.book_name} {nextReading.chapter} →
+                    </button>
+                  )}
+                  {planCtx.done ? (
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-50 text-emerald-700 text-sm font-medium"><Check className="w-4 h-4" /> Day done</span>
+                  ) : (
+                    <button onClick={markDone} disabled={planSaving} className="px-3.5 py-2 rounded-lg bg-gold text-night text-sm font-semibold hover:bg-gold/90 disabled:opacity-60">
+                      {planSaving ? 'Saving…' : `Mark day ${planCtx.day} done`}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Book selector bar */}
         <div className="bg-white p-4 rounded-xl border border-ink/10 mb-4 relative">

@@ -23,7 +23,7 @@ from models import (
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
     UserNote, VerseHighlight, ChatMessage as ChatMessageModel, ChatFile, ChatReaction,
-    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson,
+    PrayerIntercession, Testimony, Song, SongFavorite, BibleLesson, PrayerFollow,
     UserVoice, VoiceChapter,
 )
 from schemas import (
@@ -35,7 +35,7 @@ from schemas import (
     UserNoteCreate, UserNoteUpdate, ChatMessageIn,
     VerseHighlightCreate, VerseHighlightUpdate, PrayerAnswerUpdate,
     TestimonyCreate, TestimonyUpdate, SongCreate, SongUpdate,
-    LessonGenerateRequest, LessonUpdate, VoiceChapterRequest, ChatReactionIn,
+    LessonGenerateRequest, LessonUpdate, VoiceChapterRequest, ChatReactionIn, PRAYER_CATEGORIES,
 )
 from auth import (
     verify_password,
@@ -51,6 +51,9 @@ from rate_limit import RateLimitMiddleware, rate_limiter, parse_rate
 import bible
 import lessons as lesson_engine
 import voice as voice_engine
+import engagement
+import admin_tools
+from engagement import notify, record_activity
 from chat import manager, UPLOAD_DIR, ALLOWED_EXTENSIONS, active_connections, cleanup_expired_files, is_expired
 
 logger = logging.getLogger("christlike.api")
@@ -70,15 +73,17 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(run_migrations)
     stop_event = asyncio.Event()
     task = asyncio.create_task(cleanup_expired_files(db_session, stop_event))
+    reminders = asyncio.create_task(engagement.reminder_loop(stop_event))
     try:
         yield
     finally:
         stop_event.set()
         task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        for t in (task, reminders):
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
         await bible.close_client()
 
 app = FastAPI(title="JOAPP Clone API", lifespan=lifespan)
@@ -112,6 +117,8 @@ class CatchUnhandledErrors:
             await response(scope, receive, send)
 
 app.add_middleware(CatchUnhandledErrors)
+app.include_router(engagement.router)
+app.include_router(admin_tools.router)
 app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(RateLimitMiddleware)
 
@@ -725,7 +732,9 @@ def get_sermons(series_id: int, db: Session = Depends(get_db)):
 @app.get("/api/devotions")
 def get_devotions(db: Session = Depends(get_db), params: PaginationParams = Depends()):
     """Get published devotions"""
-    query = db.query(Devotion).filter(Devotion.is_published == True)
+    # never list devotions dated in the future (they used to appear under "Recent")
+    tomorrow = datetime.combine(datetime.now().date() + timedelta(days=1), datetime.min.time())
+    query = db.query(Devotion).filter(Devotion.is_published == True, Devotion.date < tomorrow)
     total = query.count()
     items = query.order_by(Devotion.date.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
     return PaginatedResponse(
@@ -989,60 +998,90 @@ def _optional_user(request: Request, db: Session) -> Optional[User]:
         return None
     return db.query(User).filter(User.email == email).first()
 
+def _start_of_local_day(user: Optional[User]) -> datetime:
+    tz = engagement.user_tz(user)
+    today = datetime.now(tz).date()
+    return datetime.combine(today, datetime.min.time()).replace(tzinfo=tz).astimezone(timezone.utc)
+
+def _aware(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
 def _prayer_dicts(prayers: List[PrayerRequest], viewer: Optional[User], db: Session) -> List[dict]:
     """Serialize prayers for the wall: hides the author of anonymous posts
     (never leaks user_id for them) and annotates per-viewer state."""
     ids = [p.id for p in prayers]
-    prayed_ids: set = set()
+    mine: Dict[int, PrayerIntercession] = {}
+    listed: set = set()
     if viewer and ids:
-        prayed_ids = {
-            row[0]
-            for row in db.query(PrayerIntercession.prayer_id).filter(
-                PrayerIntercession.user_id == viewer.id,
-                PrayerIntercession.prayer_id.in_(ids),
+        mine = {
+            r.prayer_id: r for r in db.query(PrayerIntercession).filter(
+                PrayerIntercession.user_id == viewer.id, PrayerIntercession.prayer_id.in_(ids),
             ).all()
         }
+        listed = {pid for (pid,) in db.query(PrayerFollow.prayer_id).filter(
+            PrayerFollow.user_id == viewer.id, PrayerFollow.prayer_id.in_(ids),
+        ).all()}
+    day_start = _start_of_local_day(viewer) if viewer else None
     out = []
     for p in prayers:
         is_mine = bool(viewer and p.user_id == viewer.id)
         author = "Anonymous" if p.is_anonymous and not is_mine else (p.user.username if p.user else "Unknown")
+        inter = mine.get(p.id)
+        last = _aware(inter.last_prayed_at or inter.created_at) if inter else None
         out.append({
             "id": p.id,
             "content": p.content,
+            "category": p.category,
             "is_anonymous": p.is_anonymous,
-            "prayed_count": p.prayed_count,
+            "prayed_count": p.prayed_count or 0,
             "is_resolved": p.is_resolved,
-            "answered_at": p.answered_at.isoformat() if p.answered_at else None,
+            "answered_at": _aware(p.answered_at).isoformat() if p.answered_at else None,
             "answered_note": p.answered_note,
-            "created_at": p.created_at.isoformat() if p.created_at else None,
+            "created_at": _aware(p.created_at).isoformat() if p.created_at else None,
             "author": author,
             "is_mine": is_mine,
-            "you_prayed": p.id in prayed_ids,
+            "you_prayed": inter is not None,
+            "prayed_today": bool(last and day_start and last >= day_start),
+            "times_you_prayed": (inter.times_prayed or 1) if inter else 0,
+            "in_my_list": p.id in listed,
         })
     return out
+
+def _paged_prayers(query, viewer, db, params: PaginationParams):
+    total = query.count()
+    items = (
+        query.options(selectinload(PrayerRequest.user))
+        .order_by(PrayerRequest.created_at.desc())
+        .offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    )
+    return PaginatedResponse(
+        items=_prayer_dicts(items, viewer, db), total=total, page=params.page,
+        page_size=params.page_size, pages=(total + params.page_size - 1) // params.page_size,
+    )
+
+@app.get("/api/prayer-requests/categories")
+def prayer_categories():
+    return {"categories": PRAYER_CATEGORIES}
 
 @app.get("/api/prayer-requests")
 def get_prayer_requests(
     request: Request,
     status_filter: str = "active",
+    category: Optional[str] = None,
     db: Session = Depends(get_db),
     params: PaginationParams = Depends(),
 ):
-    """Wall feed. status_filter: active | answered | all."""
+    """Wall feed. status_filter: active | answered | all. Optional category."""
     query = db.query(PrayerRequest)
     if status_filter == "active":
         query = query.filter(PrayerRequest.is_resolved == False)
     elif status_filter == "answered":
         query = query.filter(PrayerRequest.is_resolved == True)
-    total = query.count()
-    items = query.order_by(PrayerRequest.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
-    return PaginatedResponse(
-        items=_prayer_dicts(items, _optional_user(request, db), db),
-        total=total,
-        page=params.page,
-        page_size=params.page_size,
-        pages=(total + params.page_size - 1) // params.page_size,
-    )
+    if category:
+        query = query.filter(PrayerRequest.category == category)
+    return _paged_prayers(query, _optional_user(request, db), db, params)
 
 @app.get("/api/prayer-requests/mine")
 def get_my_prayers(
@@ -1050,14 +1089,28 @@ def get_my_prayers(
     params: PaginationParams = Depends(),
 ):
     query = db.query(PrayerRequest).filter(PrayerRequest.user_id == current_user.id)
+    return _paged_prayers(query, current_user, db, params)
+
+@app.get("/api/prayer-requests/list")
+def get_my_prayer_list(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    params: PaginationParams = Depends(),
+):
+    """'My prayer list': requests you committed to keep praying for (open first)."""
+    query = (
+        db.query(PrayerRequest)
+        .join(PrayerFollow, PrayerFollow.prayer_id == PrayerRequest.id)
+        .filter(PrayerFollow.user_id == current_user.id)
+    )
     total = query.count()
-    items = query.order_by(PrayerRequest.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    items = (
+        query.options(selectinload(PrayerRequest.user))
+        .order_by(PrayerRequest.is_resolved.asc(), PrayerFollow.created_at.desc())
+        .offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    )
     return PaginatedResponse(
-        items=_prayer_dicts(items, current_user, db),
-        total=total,
-        page=params.page,
-        page_size=params.page_size,
-        pages=(total + params.page_size - 1) // params.page_size,
+        items=_prayer_dicts(items, current_user, db), total=total, page=params.page,
+        page_size=params.page_size, pages=(total + params.page_size - 1) // params.page_size,
     )
 
 @app.post("/api/prayer-requests")
@@ -1065,36 +1118,80 @@ def create_prayer(data: PrayerRequestCreate, current_user: User = Depends(get_cu
     new_prayer = PrayerRequest(
         user_id=current_user.id,
         content=data.content,
-        is_anonymous=data.is_anonymous
+        is_anonymous=data.is_anonymous,
+        category=data.category,
     )
     db.add(new_prayer)
     db.commit()
     db.refresh(new_prayer)
-    return new_prayer
+    record_activity(db, current_user)
+    return _prayer_dicts([new_prayer], current_user, db)[0]
 
 @app.post("/api/prayer-requests/{prayer_id}/pray")
 def pray_for_request(
     prayer_id: int,
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
-    """Idempotent per user: the unique (user, prayer) row is the source of
-    truth, so tapping the button repeatedly can't inflate the count."""
+    """The count is unique people (so repeated taps can't inflate it), but you
+    can pray again on a later day; that is tracked per person. Praying adds the
+    request to your prayer list and lets the author know."""
     prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
     if not prayer:
         raise HTTPException(status_code=404, detail="Prayer not found")
+    now = datetime.now(timezone.utc)
     existing = db.query(PrayerIntercession).filter(
         PrayerIntercession.user_id == current_user.id,
         PrayerIntercession.prayer_id == prayer_id,
     ).first()
+    is_new_today = False
     if not existing:
-        db.add(PrayerIntercession(user_id=current_user.id, prayer_id=prayer_id))
+        db.add(PrayerIntercession(user_id=current_user.id, prayer_id=prayer_id, last_prayed_at=now, times_prayed=1))
+        is_new_today = True
+    else:
+        last = _aware(existing.last_prayed_at or existing.created_at)
+        if not last or last < _start_of_local_day(current_user):
+            existing.times_prayed = (existing.times_prayed or 1) + 1
+            existing.last_prayed_at = now
+            is_new_today = True
+    if prayer.user_id != current_user.id and not prayer.is_resolved and not db.query(PrayerFollow.id).filter(
+        PrayerFollow.user_id == current_user.id, PrayerFollow.prayer_id == prayer_id
+    ).first():
+        db.add(PrayerFollow(user_id=current_user.id, prayer_id=prayer_id))
+    try:
         db.commit()
+    except IntegrityError:
+        db.rollback()
     count = db.query(sql_func.count(PrayerIntercession.id)).filter(
         PrayerIntercession.prayer_id == prayer_id
     ).scalar() or 0
     prayer.prayed_count = count
     db.commit()
-    return {"prayed_count": count, "you_prayed": True}
+    if is_new_today:
+        record_activity(db, current_user)
+        if prayer.user_id and prayer.user_id != current_user.id:
+            people = "1 person has" if count == 1 else f"{count} people have"
+            notify(db, prayer.user_id, "prayed", "Someone is praying for you 🙏",
+                   f"{people} prayed for your request: “{prayer.content[:80]}”",
+                   "/prayer?tab=mine", group_key=f"prayed:{prayer.id}")
+    return {"prayed_count": count, "you_prayed": True, "prayed_today": True, "in_my_list": prayer.user_id != current_user.id or None}
+
+@app.post("/api/prayer-requests/{prayer_id}/list")
+def add_to_prayer_list(prayer_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not db.query(PrayerRequest.id).filter(PrayerRequest.id == prayer_id).first():
+        raise HTTPException(status_code=404, detail="Prayer not found")
+    if not db.query(PrayerFollow.id).filter(PrayerFollow.user_id == current_user.id, PrayerFollow.prayer_id == prayer_id).first():
+        db.add(PrayerFollow(user_id=current_user.id, prayer_id=prayer_id))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+    return {"in_my_list": True}
+
+@app.delete("/api/prayer-requests/{prayer_id}/list")
+def remove_from_prayer_list(prayer_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    db.query(PrayerFollow).filter(PrayerFollow.user_id == current_user.id, PrayerFollow.prayer_id == prayer_id).delete(synchronize_session=False)
+    db.commit()
+    return {"in_my_list": False}
 
 @app.patch("/api/prayer-requests/{prayer_id}/answer")
 def mark_prayer_answered(
@@ -1102,12 +1199,13 @@ def mark_prayer_answered(
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     """Owner-only: mark your own request answered (with a short praise note)
-    or un-mark it again."""
+    or un-mark it again. Everyone who prayed for it is told."""
     prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
     if not prayer:
         raise HTTPException(status_code=404, detail="Prayer not found")
     if prayer.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Only the author can mark this request answered.")
+    newly_answered = data.answered and not prayer.is_resolved
     if data.answered:
         prayer.is_resolved = True
         prayer.answered_at = datetime.now(timezone.utc)
@@ -1117,6 +1215,14 @@ def mark_prayer_answered(
         prayer.answered_at = None
         prayer.answered_note = None
     db.commit()
+    if newly_answered:
+        supporters = {uid for (uid,) in db.query(PrayerIntercession.user_id).filter(PrayerIntercession.prayer_id == prayer.id).all()}
+        supporters |= {uid for (uid,) in db.query(PrayerFollow.user_id).filter(PrayerFollow.prayer_id == prayer.id).all()}
+        supporters.discard(current_user.id)
+        if supporters:
+            body = prayer.answered_note or prayer.content
+            notify(db, list(supporters), "prayer_answered", "A prayer you prayed for was answered 🙌",
+                   body[:160], "/prayer?tab=answered", group_key=f"answered:{prayer.id}")
     return {"message": "Marked as answered" if data.answered else "Moved back to the wall", "is_resolved": prayer.is_resolved}
 
 def _detach_testimonies(db: Session, prayer_id: int) -> None:
@@ -1136,6 +1242,7 @@ def delete_own_prayer(
     if prayer.user_id != current_user.id and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Only the author or an admin can delete this request.")
     _detach_testimonies(db, prayer.id)
+    db.query(PrayerFollow).filter(PrayerFollow.prayer_id == prayer.id).delete(synchronize_session=False)
     db.delete(prayer)
     db.commit()
     return {"message": "Deleted"}
@@ -1168,6 +1275,7 @@ def delete_prayer(prayer_id: int, admin: User = Depends(require_admin), db: Sess
     prayer = db.query(PrayerRequest).filter(PrayerRequest.id == prayer_id).first()
     if not prayer: raise HTTPException(status_code=404, detail="Not found")
     _detach_testimonies(db, prayer.id)
+    db.query(PrayerFollow).filter(PrayerFollow.prayer_id == prayer.id).delete(synchronize_session=False)
     db.delete(prayer)
     db.commit()
     return {"message": "Deleted"}
@@ -1342,8 +1450,12 @@ def admin_moderate_testimony(
     testimony = db.query(Testimony).filter(Testimony.id == testimony_id).first()
     if not testimony:
         raise HTTPException(status_code=404, detail="Testimony not found")
+    was = testimony.is_approved
     testimony.is_approved = approved
     db.commit()
+    if approved and not was and testimony.user_id:
+        notify(db, testimony.user_id, "approved", "Your testimony is live 🙌",
+               f"“{testimony.title}” is now on the Testimonies page for everyone to read.", "/testimonies")
     return {"message": "Approved" if approved else "Unapproved", "is_approved": testimony.is_approved}
 
 # ==================== WORSHIP MUSIC ====================
@@ -1548,8 +1660,12 @@ def admin_moderate_song(
     song = db.query(Song).filter(Song.id == song_id).first()
     if not song:
         raise HTTPException(status_code=404, detail="Song not found")
+    was = song.is_approved
     song.is_approved = approved
     db.commit()
+    if approved and not was and song.uploader_id:
+        notify(db, song.uploader_id, "approved", "Your song was approved 🎶",
+               f"“{song.title}” is now in the Worship Music library.", "/music")
     return {"message": "Approved" if approved else "Unapproved", "is_approved": song.is_approved}
 
 @app.get("/api/stats")
@@ -1573,6 +1689,11 @@ def update_user_profile(
         if exists: raise HTTPException(status_code=400, detail="Email already taken")
         current_user.email = data.email
         
+    if data.username and data.username != current_user.username:
+        if db.query(User.id).filter(sql_func.lower(User.username) == data.username.lower(), User.id != current_user.id).first():
+            raise HTTPException(status_code=400, detail="That username is taken.")
+        current_user.username = data.username
+
     if data.faith_journey_stage:
         current_user.faith_journey_stage = data.faith_journey_stage
 
@@ -1587,23 +1708,6 @@ def update_user_profile(
     db.commit()
     db.refresh(current_user)
     return current_user
-
-@app.post("/users/me/activity")
-def log_daily_activity(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    today = datetime.now().date()
-    last_active = current_user.last_active_date.date() if current_user.last_active_date else None
-    
-    if last_active == today:
-        return {"streak": current_user.streak_count, "message": "Already logged today"}
-        
-    if last_active and (today - last_active).days == 1:
-        current_user.streak_count = (current_user.streak_count or 0) + 1  # old rows may be NULL
-    else:
-        current_user.streak_count = 1
-        
-    current_user.last_active_date = datetime.now(timezone.utc)
-    db.commit()
-    return {"streak": current_user.streak_count, "message": "Activity logged!"}
 
 # ==================== ADMIN USER MANAGEMENT & IMPERSONATION ====================
 @app.get("/api/admin/users")
@@ -1639,7 +1743,8 @@ def mark_devotion_complete(devotion_id: int, current_user: User = Depends(get_cu
         db.commit()
     except IntegrityError:
         db.rollback()
-    return {"message": "Marked as read"}
+    streak = record_activity(db, current_user)
+    return {"message": "Marked as read", "streak": streak}
 
 @app.get("/api/devotions/{devotion_id}/stats")
 def get_devotion_stats(devotion_id: int, db: Session = Depends(get_db)):
@@ -1659,42 +1764,42 @@ def get_my_completed_devotions(current_user: User = Depends(get_current_user), d
 
 # ==================== LEADERBOARD (OPT-IN) ====================
 @app.get("/api/leaderboard")
-def get_leaderboard(db: Session = Depends(get_db), params: PaginationParams = Depends()):
-    total = (
-        db.query(sql_func.count(sql_func.distinct(User.id)))
-        .join(ContentCompletion, ContentCompletion.user_id == User.id)
-        .filter(User.show_on_leaderboard == True)
-        .scalar()
-    ) or 0
-    results = (
-        db.query(
-            User.username,
-            User.streak_count,
-            sql_func.count(ContentCompletion.id).label("total_completions")
-        )
-        .join(ContentCompletion, ContentCompletion.user_id == User.id)
+def get_leaderboard(request: Request, db: Session = Depends(get_db), params: PaginationParams = Depends()):
+    """Everyone who opted in (not only people with a completed devotion), ranked
+    by completed devotions + plan days, then by their *current* streak (a
+    streak that ended days ago no longer counts)."""
+    viewer = _optional_user(request, db)
+    completions = sql_func.count(ContentCompletion.id)
+    base = (
+        db.query(User.id, User.username, User.streak_count, User.last_active_date, completions.label("total_completions"))
+        .outerjoin(ContentCompletion, ContentCompletion.user_id == User.id)
         .filter(User.show_on_leaderboard == True)
         .group_by(User.id)
-        .order_by(sql_func.count(ContentCompletion.id).desc(), User.streak_count.desc())
-        .offset((params.page - 1) * params.page_size)
-        .limit(params.page_size)
-        .all()
     )
+    rows = base.order_by(completions.desc(), User.streak_count.desc(), User.id).all()
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
+
+    def live_streak(r):
+        last = _aware(r.last_active_date)
+        return (r.streak_count or 0) if last and last >= cutoff else 0
+
+    ranked = sorted(rows, key=lambda r: (-(r.total_completions or 0), -live_streak(r), r.id))
+    total = len(ranked)
+    start = (params.page - 1) * params.page_size
     items = [
-        {
-            "username": r.username,
-            "streak_count": r.streak_count,
-            "total_completions": r.total_completions,
-        }
-        for r in results
+        {"rank": start + i + 1, "username": r.username, "streak_count": live_streak(r),
+         "total_completions": r.total_completions or 0, "is_me": bool(viewer and r.id == viewer.id)}
+        for i, r in enumerate(ranked[start:start + params.page_size])
     ]
-    return PaginatedResponse(
-        items=items,
-        total=total,
-        page=params.page,
-        page_size=params.page_size,
-        pages=(total + params.page_size - 1) // params.page_size,
-    )
+    me = None
+    if viewer:
+        for i, r in enumerate(ranked):
+            if r.id == viewer.id:
+                me = {"rank": i + 1, "total_completions": r.total_completions or 0, "streak_count": live_streak(r)}
+        if me is None:
+            me = {"rank": None, "opted_in": bool(viewer.show_on_leaderboard)}
+    return {"items": items, "total": total, "page": params.page, "page_size": params.page_size,
+            "pages": (total + params.page_size - 1) // params.page_size, "me": me}
 
 # ==================== PASSWORD RESET ENDPOINTS ====================
 
@@ -1920,9 +2025,11 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
                     content = content[: settings.CHAT_MAX_MESSAGE_LENGTH]
 
                 reply_to_id = None
+                reply_to_author = None
                 if incoming.reply_to:
-                    if db.query(ChatMessageModel.id).filter(ChatMessageModel.id == incoming.reply_to).first():
-                        reply_to_id = incoming.reply_to
+                    parent_row = db.query(ChatMessageModel.id, ChatMessageModel.sender_id).filter(ChatMessageModel.id == incoming.reply_to).first()
+                    if parent_row:
+                        reply_to_id, reply_to_author = parent_row
 
                 record = ChatMessageModel(
                     sender_id=user_id,
@@ -1940,6 +2047,13 @@ async def websocket_chat(websocket: WebSocket, user_id: int):
                 db.refresh(record, attribute_names=["sender"])  # eager, safe after expunge
                 extras = _chat_extras(db, [record])[record.id]
                 db.expunge(record)
+                if reply_to_author and reply_to_author != user_id:
+                    try:
+                        notify(db, reply_to_author, "chat_reply", f"{sender_name} replied to you",
+                               (content or record.file_name or "Attachment")[:140], "/chat",
+                               group_key="chat_reply", push=not manager.is_online(reply_to_author))
+                    except Exception as exc:
+                        logger.warning("chat_reply_notify_failed", extra={"error": str(exc)})
             except Exception as exc:
                 db.rollback()
                 logger.error("chat_persist_failed", extra={"error": str(exc)})

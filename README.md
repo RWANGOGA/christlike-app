@@ -10,17 +10,20 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 
 | Area | What it does |
 |---|---|
+| **Home** (`/dashboard`) | Your day at a glance: verse of the day, a "Today" checklist (devotion, plan reading, prayer list), streak with a 7-day strip, continue reading where you stopped, plan progress, prayer and community stats |
+| **Reading plans** (`/plans`) | Gospels in 30 days, Proverbs in a month, Psalms in 30 days, Acts & the Letters in 40 days, New Testament in 90 days, Bible in a year. Each day opens in the reader with a plan banner and "Mark day done" |
 | **Bible reader** (`/bible`) | BSB and KJV text, chapter navigation across books, deep links (`/bible?book=JHN&chapter=3&verse=16&translation=KJV`) |
 | **Listening** | KJV narrator recordings, or browser text-to-speech for any translation; speed, sleep timer, lock-screen controls. Playback stays in the chapter you chose and asks before moving on (auto-continue is an opt-in setting) |
 | **Chapter lessons** | Lessons drawn from the chapter you're reading, each linked to related passages in other books. Review the drafts, then accept or discard each one; kept lessons live in `/lessons` with your own reflection |
 | **Read in your own voice** | Record yourself once (about a minute) and the Bible is read to you in an AI clone of your voice (ElevenLabs). Consent-gated, live recording only, delete any time |
 | **Highlights & notes** | Six marker colours over any verse range, with a note; one highlight per verse (a new one replaces what it overlaps). `/highlights` shows the verse text, filters by colour, searches, and lets you edit notes and colours in place |
-| **Devotions, sermons, facts** | Admin-published content; devotions can be marked read |
-| **Prayer wall** | Anonymous or named requests, one "I prayed" per person, mark answered with a praise note |
+| **Devotions, sermons, facts** | Admin-published content (future-dated devotions stay hidden until their day); devotions can be marked read; facts are searchable by text and category |
+| **Prayer wall** | Named or anonymous requests with categories; pray again on later days; a personal **prayer list** (anything you pray for is added); answered requests notify everyone who prayed and can become a testimony; new requests show up while you read |
+| **Notifications** | Bell with unread count and `/notifications` page: someone prayed for you, a prayer you prayed for was answered, chat replies, testimony/song approved, plan finished. Optional phone/browser push and a daily reading reminder at your chosen local time (Settings) |
 | **Testimonies & music** | User uploads (text, audio, video) go through admin approval; edits go back to review. A mini player keeps worship music playing across pages |
 | **Community chat** | One live room: replies, reactions (🙏 ❤️ 🙌 👍 😊 🔥), "is typing", live online list, delete your own messages (admins: any), date dividers, older history on demand, Bible references such as John 3:16 open the reader, works in several tabs/devices at once. File sharing (files expire after 30 days) |
-| **Progress** | Daily streaks and an opt-in leaderboard |
-| **Admin** (`/admin`) | Content publishing, moderation, users, "view as user" |
+| **Progress** | Streaks count any real activity (reading a chapter, a devotion, a plan day, praying) on your local calendar day; opt-in leaderboard with your rank |
+| **Admin** (`/admin`) | Overview (members, daily activity, pending reviews, database/chat health), publish **and edit/delete** devotions, series, sermons and facts, chat moderation with search, testimony/song approval, user search, grant/remove admin, "view as user" with a one-click way back |
 
 ## How the Bible works
 
@@ -133,6 +136,8 @@ All secrets live in `.env` (git-ignored). See [`.env.example`](.env.example) and
 | `VOICE_CLONE_ALLOWED` | `admins` (default) or `all`: who may create a voice. |
 | `VOICE_CHAPTERS_PER_DAY` | New chapters each user can generate per 24 hours (default 15). |
 | `VOICE_CACHE_DIR` | Where chapter audio is cached when Cloudinary isn't set (default `/tmp/voice_cache`). |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Enable phone/browser push and daily reminders. Generate a pair with `python backend/make_vapid.py`; `VAPID_SUBJECT` is a `mailto:` address. Without them, notifications still appear under the bell. |
+| `DEFAULT_TIMEZONE` | Used for streaks and reminders until a member's browser reports their time zone (default `Africa/Kampala`). |
 | `PASSWORD_RESET_TTL_MINUTES` | Reset-link lifetime (default 60). |
 | `BREVO_API_KEY`, `MAIL_FROM` | Password-reset emails. |
 | `CLOUDINARY_*` | Media uploads. Without them the UI falls back to pasting links. |

@@ -15,8 +15,9 @@ interface Devotion {
   author: string;
 }
 
+// 'YYYY-MM-DD' is parsed as UTC midnight, which shows the previous day west of UTC.
 const fmt = (d: string, long = false) =>
-  new Date(d).toLocaleDateString(undefined, long ? { year: 'numeric', month: 'long', day: 'numeric' } : undefined);
+  new Date(/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00` : d).toLocaleDateString(undefined, long ? { year: 'numeric', month: 'long', day: 'numeric' } : undefined);
 
 export default function DevotionsPage() {
   const [todayDevotion, setTodayDevotion] = useState<Devotion | null>(null);
@@ -27,6 +28,12 @@ export default function DevotionsPage() {
   const [completedIds, setCompletedIds] = useState<number[]>([]);
   const [counts, setCounts] = useState<Record<number, number>>({});
   const [markingId, setMarkingId] = useState<number | null>(null);
+  const [toast, setToast] = useState('');
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -36,7 +43,13 @@ export default function DevotionsPage() {
           fetch(`${API_URL}/api/devotions`),
         ]);
         if (todayRes.ok) setTodayDevotion(await todayRes.json());
-        if (allRes.ok) setAllDevotions((await allRes.json()).items);
+        let items: Devotion[] = [];
+        if (allRes.ok) { items = (await allRes.json()).items; setAllDevotions(items); }
+        const linked = Number(new URLSearchParams(window.location.search).get('id'));
+        if (linked) {
+          const hit = items.find((d) => d.id === linked);
+          if (hit) setSelected(hit);
+        }
         try {
           const completed = await api.get('/users/me/completed-devotions');
           setCompletedIds(completed.completed_ids || []);
@@ -62,9 +75,12 @@ export default function DevotionsPage() {
   };
 
   const markRead = async (id: number) => {
+    if (!localStorage.getItem('token')) { window.location.href = '/'; return; }
     setMarkingId(id);
     try {
-      await api.post(`/api/devotions/${id}/complete`, {});
+      const res0 = await api.post(`/api/devotions/${id}/complete`, {});
+      const streak = res0?.streak;
+      setToast(streak > 1 ? `Well done! 🔥 ${streak}-day streak.` : 'Well done! Your streak has started. 🔥');
       setCompletedIds((p) => (p.includes(id) ? p : [...p, id]));
       const res = await fetch(`${API_URL}/api/devotions/${id}/stats`);
       if (res.ok) {
@@ -72,7 +88,7 @@ export default function DevotionsPage() {
         setCounts((p) => ({ ...p, [id]: data.completed_count }));
       }
     } catch (err) {
-      console.error('Failed to mark devotion complete', err);
+      setToast(err instanceof Error ? err.message : 'Could not save. Please try again.');
     } finally {
       setMarkingId(null);
     }
@@ -182,6 +198,9 @@ export default function DevotionsPage() {
           </>
         )}
       </Modal>
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] bg-ink text-cream text-sm px-4 py-2.5 rounded-full shadow-lg" role="status">{toast}</div>
+      )}
     </PageShell>
   );
 }

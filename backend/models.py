@@ -1,6 +1,6 @@
 # backend/models.py
 import uuid as _uuid
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float, UniqueConstraint, JSON
+from sqlalchemy import Column, Integer, String, Text, DateTime, Date, ForeignKey, Boolean, Float, UniqueConstraint, JSON
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
@@ -21,6 +21,21 @@ class User(Base):
     streak_count = Column(Integer, default=0)
     last_active_date = Column(DateTime(timezone=True), nullable=True)
     show_on_leaderboard = Column(Boolean, default=False)  # 👈 opt-in leaderboard visibility
+    longest_streak = Column(Integer, default=0)
+    timezone = Column(String(64), nullable=True)           # IANA name from the browser, e.g. Africa/Kampala
+
+    # Notification preferences
+    notify_prayer = Column(Boolean, default=True)    # someone prayed / a prayer you prayed for was answered
+    notify_chat = Column(Boolean, default=True)      # replies to your chat messages
+    notify_content = Column(Boolean, default=True)   # your testimony/song was approved, plan finished
+    daily_reminder_time = Column(String(5), nullable=True)  # "07:00" local time, or NULL = off
+    last_reminder_on = Column(Date, nullable=True)
+
+    # Where you stopped reading (for "Continue reading")
+    last_read_translation = Column(String(20), nullable=True)
+    last_read_book = Column(String(10), nullable=True)
+    last_read_chapter = Column(Integer, nullable=True)
+    last_read_at = Column(DateTime(timezone=True), nullable=True)
     
     # NEW: Password Reset Fields
     reset_token = Column(String(255), nullable=True)
@@ -141,6 +156,7 @@ class PrayerRequest(Base):
     is_resolved = Column(Boolean, default=False)
     answered_at = Column(DateTime(timezone=True), nullable=True)
     answered_note = Column(Text, nullable=True)  # short praise report when the owner marks it answered
+    category = Column(String(30), nullable=True)  # Health, Family, ... (see PRAYER_CATEGORIES)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
     user = relationship("User", back_populates="prayer_requests")
@@ -155,6 +171,8 @@ class PrayerIntercession(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     prayer_id = Column(Integer, ForeignKey("prayer_requests.id"), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    last_prayed_at = Column(DateTime(timezone=True), nullable=True)
+    times_prayed = Column(Integer, default=1)  # people can pray again on later days
 
     __table_args__ = (
         UniqueConstraint('user_id', 'prayer_id', name='_user_prayer_uc'),
@@ -399,3 +417,82 @@ class ContentCompletion(Base):
     __table_args__ = (
         UniqueConstraint('user_id', 'content_type', 'content_id', name='_user_content_uc'),
     )
+
+# ==================== ENGAGEMENT: ACTIVITY, PLANS, PRAYER LIST, NOTIFICATIONS ====================
+class ActivityDay(Base):
+    """One row per user per local day with any real activity (reading,
+    devotion, plan day, prayer). Drives streaks and the weekly strip."""
+    __tablename__ = "activity_days"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    day = Column(Date, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint('user_id', 'day', name='_user_activity_day_uc'),)
+
+
+class ReadingPlanEnrollment(Base):
+    """A user following one of the built-in reading plans (see plans.py)."""
+    __tablename__ = "reading_plan_enrollments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    plan_id = Column(String(50), nullable=False)
+    started_at = Column(DateTime(timezone=True), server_default=func.now())
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    days = relationship("ReadingPlanDay", back_populates="enrollment", cascade="all, delete-orphan")
+    __table_args__ = (UniqueConstraint('user_id', 'plan_id', name='_user_plan_uc'),)
+
+
+class ReadingPlanDay(Base):
+    __tablename__ = "reading_plan_days"
+
+    id = Column(Integer, primary_key=True, index=True)
+    enrollment_id = Column(Integer, ForeignKey("reading_plan_enrollments.id", ondelete="CASCADE"), nullable=False, index=True)
+    day = Column(Integer, nullable=False)
+    completed_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    enrollment = relationship("ReadingPlanEnrollment", back_populates="days")
+    __table_args__ = (UniqueConstraint('enrollment_id', 'day', name='_plan_day_uc'),)
+
+
+class PrayerFollow(Base):
+    """'My prayer list': requests someone has committed to keep praying for."""
+    __tablename__ = "prayer_follows"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    prayer_id = Column(Integer, ForeignKey("prayer_requests.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint('user_id', 'prayer_id', name='_user_prayer_follow_uc'),)
+
+
+class Notification(Base):
+    """In-app notification (also sent as a phone/browser push when enabled)."""
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False)          # prayed | prayer_answered | chat_reply | approved | plan_done
+    title = Column(String(200), nullable=False)
+    body = Column(Text, nullable=True)
+    link = Column(String(300), nullable=True)
+    group_key = Column(String(100), nullable=True, index=True)  # unread notices with the same key are merged
+    is_read = Column(Boolean, default=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class PushSubscription(Base):
+    """A browser/phone Web Push subscription for one device."""
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    endpoint = Column(String(600), nullable=False, unique=True)
+    p256dh = Column(String(200), nullable=False)
+    auth = Column(String(100), nullable=False)
+    user_agent = Column(String(300), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

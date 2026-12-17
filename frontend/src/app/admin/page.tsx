@@ -3,20 +3,23 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { API_URL } from '@/lib/api';
-import { PageShell, PageHeader, Card, Field, inputCls, textareaCls, btn, Badge, Alert, StatTile } from '@/components/ui';
+import { PageShell, PageHeader, Card, Field, inputCls, textareaCls, btn, Badge, Alert, StatTile, Modal } from '@/components/ui';
 import {
   Sunrise, Mic, Video, Lightbulb, Heart, Users, Sparkles, Music as MusicIcon,
-  Upload, Link2, Clock, Trash2, Eye, UserCog,
+  Upload, Link2, Clock, Trash2, Eye, UserCog, LayoutDashboard, MessagesSquare, Pencil, Search,
+  Activity, Database, Wifi, ShieldCheck, ShieldOff,
 } from 'lucide-react';
 
-type TabKey = 'devotions' | 'series' | 'sermons' | 'facts' | 'prayers' | 'testimonies' | 'music' | 'users';
+type TabKey = 'overview' | 'chat' | 'devotions' | 'series' | 'sermons' | 'facts' | 'prayers' | 'testimonies' | 'music' | 'users';
 
 const TABS: { key: TabKey; label: string; icon: React.ElementType }[] = [
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard },
   { key: 'devotions', label: 'Devotions', icon: Sunrise },
   { key: 'series', label: 'Series', icon: Mic },
   { key: 'sermons', label: 'Sermons', icon: Video },
   { key: 'facts', label: 'Facts', icon: Lightbulb },
   { key: 'prayers', label: 'Prayers', icon: Heart },
+  { key: 'chat', label: 'Chat', icon: MessagesSquare },
   { key: 'testimonies', label: 'Testimonies', icon: Sparkles },
   { key: 'music', label: 'Music', icon: MusicIcon },
   { key: 'users', label: 'Users', icon: Users },
@@ -25,7 +28,7 @@ const TABS: { key: TabKey; label: string; icon: React.ElementType }[] = [
 export default function AdminDashboard() {
   const [checking, setChecking] = useState(true);
   const [allowed, setAllowed] = useState(false);
-  const [tab, setTab] = useState<TabKey>('devotions');
+  const [tab, setTab] = useState<TabKey>('overview');
   const router = useRouter();
 
   const [devotions, setDevotions] = useState<any[]>([]);
@@ -36,6 +39,15 @@ export default function AdminDashboard() {
   const [songs, setSongs] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [userCount, setUserCount] = useState(0);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [overview, setOverview] = useState<any>(null);
+  const [chat, setChat] = useState<{ id: string; sender_name: string | null; content: string | null; file_name: string | null; timestamp: string | null }[]>([]);
+  const [chatQuery, setChatQuery] = useState('');
+  const [userQuery, setUserQuery] = useState('');
+  const [seriesSermons, setSeriesSermons] = useState<{ id: number; title: string; speaker_name: string; bible_passage: string }[]>([]);
+  // edit dialog shared by devotions / facts / series
+  const [editing, setEditing] = useState<{ kind: 'devotions' | 'facts' | 'sermon-series'; id: number; values: Record<string, string> } | null>(null);
+  const [meId, setMeId] = useState<number | null>(null);
 
   const [devForm, setDevForm] = useState({ title: '', date: '', bible_reference: '', content: '', author: '', is_published: true });
   const [seriesForm, setSeriesForm] = useState({ title: '', description: '', speaker_name: '', thumbnail_url: '' });
@@ -55,6 +67,7 @@ export default function AdminDashboard() {
         const user = await api.get('/users/me');
         if (!user.is_admin) { router.replace('/dashboard'); return; }
         setAllowed(true);
+        setMeId(user.id);
         loadData();
       } catch {
         router.replace('/');
@@ -81,6 +94,7 @@ export default function AdminDashboard() {
         api.get('/api/admin/songs?page_size=100').catch(() => ({ items: [] })),
         api.get('/api/admin/users').catch(() => ({ users: [], total_count: 0 })),
       ]);
+      api.get('/api/admin/overview').then(setOverview).catch(() => {});
       setDevotions(devs?.items || []);
       setSeries(ser?.items || []);
       setFacts(factsData?.items || []);
@@ -120,7 +134,8 @@ export default function AdminDashboard() {
     e.preventDefault();
     if (sermonMediaMode === 'link' && !sermonForm.video_url.trim()) { setMessage('Paste a video URL or switch to “Upload file”.'); return; }
     setSubmitting(true); setMessage('');
-    const targetSeriesId = selectedSeriesId || 1;
+    if (!selectedSeriesId) { setMessage('Choose a series first.'); return; }
+    const targetSeriesId = selectedSeriesId;
     try {
       await api.post(`/api/admin/sermon-series/${targetSeriesId}/sermons`, {
         ...sermonForm,
@@ -129,8 +144,8 @@ export default function AdminDashboard() {
       setMessage('Sermon created successfully.');
       setSermonForm({ title: '', description: '', speaker_name: '', video_url: '', bible_passage: '', video_source: 'url', video_public_id: null, duration_seconds: null });
       setSermonMediaMode('link');
-      loadData();
-    } catch { setMessage('Failed to create sermon. Ensure Series ID is correct.'); }
+      loadSeriesSermons(targetSeriesId);
+    } catch (err) { setMessage(err instanceof Error ? err.message : 'Failed to create sermon.'); }
     finally { setSubmitting(false); }
   };
 
@@ -188,9 +203,77 @@ export default function AdminDashboard() {
     finally { setSubmitting(false); }
   };
 
+  const loadChat = async (q = chatQuery) => {
+    try { setChat((await api.get(`/api/admin/chat/messages?limit=150&q=${encodeURIComponent(q)}`)).items); }
+    catch { setMessage('Could not load chat messages.'); }
+  };
+  const deleteChat = async (id: string) => {
+    if (!confirm('Delete this chat message for everyone?')) return;
+    try { await api.del(`/api/chat/messages/${id}`); setChat((prev) => prev.filter((m) => m.id !== id)); }
+    catch { setMessage('Delete failed.'); }
+  };
+  const searchUsers = async (q: string) => {
+    try {
+      const d = await api.get(`/api/admin/users/search?q=${encodeURIComponent(q)}&page_size=50`);
+      setUsers(d.items);
+    } catch { setMessage('User search failed.'); }
+  };
+  const toggleAdmin = async (u: { id: number; username: string; is_admin: boolean }) => {
+    if (!confirm(u.is_admin ? `Remove admin rights from ${u.username}?` : `Make ${u.username} an admin? They will be able to publish, delete and moderate everything.`)) return;
+    try {
+      await api.patch(`/api/admin/users/${u.id}/role`, { is_admin: !u.is_admin });
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, is_admin: !u.is_admin } : x)));
+    } catch (err) { setMessage(err instanceof Error ? err.message : 'Role change failed.'); }
+  };
+  const loadSeriesSermons = async (id: number | null) => {
+    setSelectedSeriesId(id);
+    if (!id) { setSeriesSermons([]); return; }
+    try { setSeriesSermons(await api.get(`/api/admin/sermon-series/${id}/sermons`)); } catch { setSeriesSermons([]); }
+  };
+  const deleteSermon = async (id: number) => {
+    if (!confirm('Delete this sermon?')) return;
+    try { await api.del(`/api/admin/sermons/${id}`); setSeriesSermons((prev) => prev.filter((x) => x.id !== id)); }
+    catch { setMessage('Delete failed.'); }
+  };
+  const removeItem = async (kind: 'devotions' | 'facts' | 'sermon-series', id: number, label: string) => {
+    if (!confirm(`Delete “${label}”?${kind === 'sermon-series' ? ' All sermons in it will be deleted too.' : ''}`)) return;
+    try { await api.del(`/api/admin/${kind}/${id}`); setMessage('Deleted.'); loadData(); }
+    catch (err) { setMessage(err instanceof Error ? err.message : 'Delete failed.'); }
+  };
+  const saveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    setSubmitting(true);
+    try {
+      await api.patch(`/api/admin/${editing.kind}/${editing.id}`, editing.values);
+      setEditing(null); setMessage('Saved.'); loadData();
+    } catch (err) { setMessage(err instanceof Error ? err.message : 'Save failed.'); }
+    finally { setSubmitting(false); }
+  };
+  const EDIT_FIELDS: Record<string, { key: string; label: string; long?: boolean; type?: string }[]> = {
+    devotions: [{ key: 'title', label: 'Title' }, { key: 'date', label: 'Date', type: 'date' }, { key: 'bible_reference', label: 'Bible reference' }, { key: 'author', label: 'Author' }, { key: 'content', label: 'Content', long: true }],
+    facts: [{ key: 'title', label: 'Title' }, { key: 'category', label: 'Category' }, { key: 'bible_reference', label: 'Bible reference' }, { key: 'content', label: 'Content', long: true }],
+    'sermon-series': [{ key: 'title', label: 'Title' }, { key: 'speaker_name', label: 'Speaker' }, { key: 'thumbnail_url', label: 'Thumbnail URL' }, { key: 'description', label: 'Description', long: true }],
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const startEdit = (kind: 'devotions' | 'facts' | 'sermon-series', item: any) => {
+    const values: Record<string, string> = {};
+    for (const f of EDIT_FIELDS[kind]) values[f.key] = f.key === 'date' ? String(item.date || '').slice(0, 10) : (item[f.key] ?? '');
+    setEditing({ kind, id: item.id, values });
+  };
+  const RowActions = ({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) => (
+    <div className="flex items-center gap-1 flex-shrink-0">
+      <button onClick={onEdit} className="p-2 rounded-lg text-ink/45 hover:text-ink hover:bg-ink/5 transition" aria-label="Edit"><Pencil className="w-4 h-4" /></button>
+      <button onClick={onDelete} className="p-2 rounded-lg text-ink/40 hover:text-red-600 hover:bg-red-50 transition" aria-label="Delete"><Trash2 className="w-4 h-4" /></button>
+    </div>
+  );
+
   const handleImpersonate = async (userId: number) => {
+    if (!confirm('View the app as this user? You can return to your admin account from the banner at the top.')) return;
     try {
       const res = await api.post(`/api/admin/impersonate/${userId}`, {});
+      const own = localStorage.getItem('token');
+      if (own && !localStorage.getItem('adminToken')) localStorage.setItem('adminToken', own);
       localStorage.setItem('token', res.access_token);
       router.push('/dashboard');
     } catch { setMessage('Failed to impersonate user.'); }
@@ -215,14 +298,6 @@ export default function AdminDashboard() {
     <PageShell width="xl">
       <PageHeader eyebrow="Administration" title="Content & Community" subtitle="Publish content, moderate the community, and manage accounts." />
 
-      {/* Overview */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <StatTile icon={Users} label="Members" value={userCount} caption="Registered accounts" />
-        <StatTile icon={Sunrise} label="Devotions" value={devotions.length} caption="Published" />
-        <StatTile icon={Sparkles} label="Testimonies" value={pendingTestimonies} caption="Awaiting review" iconTone={pendingTestimonies ? 'bg-gold/15 text-gold-deep' : 'bg-gold/12 text-gold'} />
-        <StatTile icon={MusicIcon} label="Songs" value={pendingSongs} caption="Awaiting review" iconTone={pendingSongs ? 'bg-gold/15 text-gold-deep' : 'bg-gold/12 text-gold'} />
-      </div>
-
       {/* Tab bar */}
       <div className="flex gap-1.5 mb-8 overflow-x-auto scrollbar-hide -mx-1 px-1 pb-1">
         {TABS.map(({ key, label, icon: Icon }) => {
@@ -231,7 +306,11 @@ export default function AdminDashboard() {
           return (
             <button
               key={key}
-              onClick={() => { setTab(key); setMessage(''); }}
+              onClick={() => {
+                setTab(key); setMessage('');
+                if (key === 'chat' && chat.length === 0) loadChat('');
+                if (key === 'overview') api.get('/api/admin/overview').then(setOverview).catch(() => {});
+              }}
               className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition ${
                 active ? 'bg-ink text-cream' : 'bg-white border border-ink/10 text-ink/60 hover:bg-ink/5'
               }`}
@@ -246,6 +325,99 @@ export default function AdminDashboard() {
       </div>
 
       {message && <div className="mb-6"><Alert>{message}</Alert></div>}
+
+      {/* OVERVIEW */}
+      {tab === 'overview' && (
+        !overview ? <p className="text-sm text-ink/50">Loading overview…</p> : (() => {
+          const o = overview;
+          const max = Math.max(1, ...o.activity_14d.map((a: { active_users: number }) => a.active_users));
+          const dbOk = ['ok', 'up to date', 'adopted', 'upgraded'].some((w) => String(o.health.database.state).includes(w));
+          return (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <StatTile icon={Users} label="Members" value={o.users.total} caption={`+${o.users.new_7d} this week`} />
+                <StatTile icon={Activity} label="Active today" value={o.users.active_today} caption={`${o.health.online_now} in chat now`} />
+                <StatTile icon={Sparkles} label="Testimonies" value={o.pending.testimonies} caption="Awaiting review" iconTone={o.pending.testimonies ? 'bg-gold/15 text-gold-deep' : undefined} />
+                <StatTile icon={MusicIcon} label="Songs" value={o.pending.songs} caption="Awaiting review" iconTone={o.pending.songs ? 'bg-gold/15 text-gold-deep' : undefined} />
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <Card className="p-6 lg:col-span-2">
+                  <h2 className="font-display text-lg text-ink">Daily active members</h2>
+                  <p className="text-xs text-ink/45 mb-5">Last 14 days: anyone who read, prayed, finished a devotion or a plan day</p>
+                  <div className="flex items-end gap-1.5 h-40">
+                    {o.activity_14d.map((a: { date: string; active_users: number }) => (
+                      <div key={a.date} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group" title={`${a.date}: ${a.active_users}`}>
+                        <span className="text-[10px] text-ink/50 tabular-nums opacity-0 group-hover:opacity-100">{a.active_users}</span>
+                        <div className="w-full rounded-t-md bg-gold/70 group-hover:bg-gold-deep transition" style={{ height: `${Math.max(3, (a.active_users / max) * 100)}%` }} />
+                        <span className="text-[10px] text-ink/40">{new Date(`${a.date}T00:00:00`).getDate()}</span>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+                <Card className="p-6">
+                  <h2 className="font-display text-lg text-ink mb-4">System health</h2>
+                  <ul className="space-y-3 text-sm">
+                    <li className="flex items-start gap-2.5"><Database className={`w-4 h-4 mt-0.5 ${dbOk ? 'text-emerald-600' : 'text-amber-600'}`} />
+                      <span><span className="font-medium text-ink">Database</span><span className="block text-xs text-ink/55">{o.health.database.state}{o.health.database.revision ? ` · ${o.health.database.revision}` : ''}</span></span></li>
+                    <li className="flex items-start gap-2.5"><Wifi className="w-4 h-4 mt-0.5 text-emerald-600" />
+                      <span><span className="font-medium text-ink">Chat</span><span className="block text-xs text-ink/55">{o.health.online_now} connected · {o.engagement.chat_messages_7d} messages this week</span></span></li>
+                    <li className="flex items-start gap-2.5"><ShieldCheck className="w-4 h-4 mt-0.5 text-ink/50" />
+                      <span><span className="font-medium text-ink">Admins</span><span className="block text-xs text-ink/55">{o.users.admins} · {o.users.with_push} members with push · {o.users.with_voice} voice clones</span></span></li>
+                  </ul>
+                </Card>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {[
+                  ['Open prayers', o.engagement.prayers_open], ['Answered prayers', o.engagement.prayers_answered],
+                  ['New prayers (24h)', o.engagement.prayers_24h], ['Following a plan', o.engagement.plan_followers],
+                  ['Devotions read (7d)', o.engagement.devotions_read_7d], ['Lessons kept', o.engagement.lessons_kept],
+                  ['Devotions', o.content.devotions], ['Sermons', `${o.content.sermons} in ${o.content.sermon_series} series`],
+                ].map(([label, value]) => (
+                  <Card key={label as string} className="p-4"><p className="text-xs text-ink/50">{label}</p><p className="font-display text-xl text-ink mt-1 tabular-nums">{value}</p></Card>
+                ))}
+              </div>
+
+              <Card className="overflow-hidden">
+                <h2 className="font-display text-lg text-ink px-6 pt-5 pb-3">Newest members</h2>
+                <div className="divide-y divide-ink/5">
+                  {o.recent_users.map((u: { id: number; username: string; email: string; created_at: string | null }) => (
+                    <div key={u.id} className="px-6 py-3 flex items-center justify-between gap-3 text-sm">
+                      <span className="min-w-0"><span className="font-medium text-ink">{u.username}</span> <span className="text-ink/45 truncate">{u.email}</span></span>
+                      <span className="text-xs text-ink/40 flex-shrink-0">{u.created_at ? new Date(u.created_at).toLocaleDateString() : ''}</span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </div>
+          );
+        })()
+      )}
+
+      {/* CHAT MODERATION */}
+      {tab === 'chat' && (
+        <>
+          <form onSubmit={(e) => { e.preventDefault(); loadChat(); }} className="flex gap-2 mb-4">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-ink/35 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input value={chatQuery} onChange={(e) => setChatQuery(e.target.value)} placeholder="Search messages or file names…" className={`${inputCls} pl-10`} />
+            </div>
+            <button className={btn('primary', 'px-5')}>Search</button>
+          </form>
+          <Card className="divide-y divide-ink/5 overflow-hidden">
+            {chat.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No messages.</p> : chat.map((m) => (
+              <div key={m.id} className="p-4 md:px-5 flex items-start gap-3">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs text-ink/45"><span className="font-medium text-ink/70">{m.sender_name || 'Deleted user'}</span> · {m.timestamp ? new Date(m.timestamp).toLocaleString() : ''}</p>
+                  <p className="text-sm text-ink/85 mt-1 break-words whitespace-pre-line">{m.content || (m.file_name ? `📎 ${m.file_name}` : '')}</p>
+                </div>
+                <button onClick={() => deleteChat(m.id)} className="p-2 rounded-lg text-ink/40 hover:text-red-600 hover:bg-red-50 transition flex-shrink-0" aria-label="Delete message"><Trash2 className="w-4 h-4" /></button>
+              </div>
+            ))}
+          </Card>
+        </>
+      )}
 
       {/* DEVOTIONS */}
       {tab === 'devotions' && (
@@ -269,7 +441,8 @@ export default function AdminDashboard() {
             ) : devotions.map((d) => (
               <div key={d.id} className="p-4 md:p-5 flex items-center justify-between gap-3">
                 <div className="min-w-0"><p className="font-medium text-ink truncate">{d.title}</p><p className="text-sm text-ink/50">{d.bible_reference}</p></div>
-                <span className="text-xs text-ink/40 flex-shrink-0">{new Date(d.date).toLocaleDateString()}</span>
+                <span className="text-xs text-ink/40 flex-shrink-0 ml-auto">{String(d.date).slice(0, 10)}{String(d.date).slice(0, 10) > new Date().toISOString().slice(0, 10) && ' · scheduled'}</span>
+                <RowActions onEdit={() => startEdit('devotions', d)} onDelete={() => removeItem('devotions', d.id, d.title)} />
               </div>
             ))}
           </Card>
@@ -293,7 +466,11 @@ export default function AdminDashboard() {
           </Card>
           <Card className="divide-y divide-ink/5 overflow-hidden">
             {series.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No series yet.</p> : series.map((s) => (
-              <div key={s.id} className="p-4 md:p-5"><p className="font-medium text-ink">{s.title}</p><p className="text-sm text-ink/50">{s.speaker_name}</p></div>
+              <div key={s.id} className="p-4 md:p-5 flex items-center gap-3">
+                <div className="flex-1 min-w-0"><p className="font-medium text-ink">{s.title}</p><p className="text-sm text-ink/50">{s.speaker_name}</p></div>
+                <button onClick={() => { setTab('sermons'); loadSeriesSermons(s.id); }} className={btn('ghost', 'px-3 py-1.5 text-xs')}>Sermons</button>
+                <RowActions onEdit={() => startEdit('sermon-series', s)} onDelete={() => removeItem('sermon-series', s.id, s.title)} />
+              </div>
             ))}
           </Card>
         </>
@@ -305,8 +482,11 @@ export default function AdminDashboard() {
           <h2 className="font-display text-xl text-ink mb-5">New Sermon</h2>
           <form onSubmit={submitSermon} className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Field label="Series ID" required hint="Which series to attach this sermon to.">
-                <input required type="number" value={selectedSeriesId ?? ''} onChange={(e) => setSelectedSeriesId(parseInt(e.target.value))} className={inputCls} />
+              <Field label="Series" required hint="The series this sermon belongs to.">
+                <select required value={selectedSeriesId ?? ''} onChange={(e) => loadSeriesSermons(e.target.value ? Number(e.target.value) : null)} className={inputCls}>
+                  <option value="">Choose a series…</option>
+                  {series.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+                </select>
               </Field>
               <Field label="Title" required><input required value={sermonForm.title} onChange={(e) => setSermonForm({ ...sermonForm, title: e.target.value })} className={inputCls} /></Field>
               <Field label="Speaker name" required><input required value={sermonForm.speaker_name} onChange={(e) => setSermonForm({ ...sermonForm, speaker_name: e.target.value })} className={inputCls} /></Field>
@@ -349,6 +529,17 @@ export default function AdminDashboard() {
           </form>
         </Card>
       )}
+      {tab === 'sermons' && selectedSeriesId && (
+        <Card className="divide-y divide-ink/5 overflow-hidden mt-6">
+          <p className="px-5 py-3 text-sm font-medium text-ink/70">In this series ({seriesSermons.length})</p>
+          {seriesSermons.map((x) => (
+            <div key={x.id} className="p-4 md:px-5 flex items-center gap-3">
+              <div className="flex-1 min-w-0"><p className="font-medium text-ink truncate">{x.title}</p><p className="text-sm text-ink/50">{x.speaker_name} · {x.bible_passage}</p></div>
+              <button onClick={() => deleteSermon(x.id)} className="p-2 rounded-lg text-ink/40 hover:text-red-600 hover:bg-red-50 transition" aria-label="Delete sermon"><Trash2 className="w-4 h-4" /></button>
+            </div>
+          ))}
+        </Card>
+      )}
 
       {/* FACTS */}
       {tab === 'facts' && (
@@ -372,7 +563,10 @@ export default function AdminDashboard() {
           </Card>
           <Card className="divide-y divide-ink/5 overflow-hidden">
             {facts.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No facts yet.</p> : facts.map((f) => (
-              <div key={f.id} className="p-4 md:p-5"><Badge tone="gold" className="mb-1.5">{f.category}</Badge><p className="font-medium text-ink">{f.title}</p></div>
+              <div key={f.id} className="p-4 md:p-5 flex items-center gap-3">
+                <div className="flex-1 min-w-0"><Badge tone="gold" className="mb-1.5">{f.category}</Badge><p className="font-medium text-ink">{f.title}</p></div>
+                <RowActions onEdit={() => startEdit('facts', f)} onDelete={() => removeItem('facts', f.id, f.title)} />
+              </div>
             ))}
           </Card>
         </>
@@ -446,6 +640,15 @@ export default function AdminDashboard() {
 
       {/* USERS */}
       {tab === 'users' && (
+        <form onSubmit={(e) => { e.preventDefault(); searchUsers(userQuery); }} className="flex gap-2 mb-4">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-ink/35 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input value={userQuery} onChange={(e) => setUserQuery(e.target.value)} placeholder="Search by name or email…" className={`${inputCls} pl-10`} />
+          </div>
+          <button className={btn('primary', 'px-5')}>Search</button>
+        </form>
+      )}
+      {tab === 'users' && (
         <Card className="divide-y divide-ink/5 overflow-hidden">
           {users.length === 0 ? <p className="p-8 text-center text-ink/50 text-sm">No users found.</p> : users.map((u) => (
             <div key={u.id} className="p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-cream transition">
@@ -461,13 +664,39 @@ export default function AdminDashboard() {
                   <p className="text-sm text-ink/50 truncate">{u.email} • {u.faith_journey_stage || 'No stage'} • {u.streak_count || 0} day streak</p>
                 </div>
               </div>
-              {!u.is_admin && (
-                <button onClick={() => handleImpersonate(u.id)} className={btn('primary', 'w-full sm:w-auto px-5 py-2.5')}>View as User</button>
-              )}
+              <div className="flex gap-2 w-full sm:w-auto">
+                {u.id !== meId && (
+                  <button onClick={() => toggleAdmin(u)} className={btn('ghost', 'flex-1 sm:flex-none px-3 py-2 text-xs')}>
+                    {u.is_admin ? <><ShieldOff className="w-4 h-4" /> Remove admin</> : <><ShieldCheck className="w-4 h-4" /> Make admin</>}
+                  </button>
+                )}
+                {!u.is_admin && (
+                  <button onClick={() => handleImpersonate(u.id)} className={btn('primary', 'flex-1 sm:flex-none px-4 py-2 text-xs')}>View as user</button>
+                )}
+              </div>
             </div>
           ))}
         </Card>
       )}
+      <Modal open={!!editing} onClose={() => setEditing(null)} title="Edit">
+        {editing && (
+          <form onSubmit={saveEdit} className="space-y-4">
+            {EDIT_FIELDS[editing.kind].map((f) => (
+              <Field key={f.key} label={f.label}>
+                {f.long ? (
+                  <textarea rows={8} value={editing.values[f.key]} onChange={(e) => setEditing({ ...editing, values: { ...editing.values, [f.key]: e.target.value } })} className={textareaCls} />
+                ) : (
+                  <input type={f.type || 'text'} value={editing.values[f.key]} onChange={(e) => setEditing({ ...editing, values: { ...editing.values, [f.key]: e.target.value } })} className={inputCls} />
+                )}
+              </Field>
+            ))}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditing(null)} className={btn('secondary', 'px-5 py-2.5')}>Cancel</button>
+              <button type="submit" disabled={submitting} className={btn('primary', 'px-5 py-2.5')}>{submitting ? 'Saving…' : 'Save changes'}</button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </PageShell>
   );
 }

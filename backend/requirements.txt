@@ -13,3 +13,5 @@ alembic==1.19.1
 pydantic-settings==2.15.0
 python-dotenv==1.2.2
 cloudinary==1.44.0
+pywebpush>=2.0     # phone/browser push notifications (optional: needs VAPID keys)
+tzdata             # time zones for streaks and daily reminders

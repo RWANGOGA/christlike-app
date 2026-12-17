@@ -54,7 +54,8 @@ def setup_db():
     rate_limiter._store.clear()
     # The async chat routes open sessions directly (no Depends), so point
     # them at the test engine as well.
-    with patch.object(main_module, "db_session", TestingSessionLocal):
+    import engagement as _engagement
+    with patch.object(main_module, "db_session", TestingSessionLocal), patch.object(_engagement, "session_factory", TestingSessionLocal):
         yield
     Base.metadata.drop_all(bind=engine)
     rate_limiter._store.clear()
@@ -1196,3 +1197,227 @@ def test_chat_history_pages_backwards():
     from urllib.parse import quote
     older = client.get(f"/api/chat/history?limit=10&before={quote(first['next_cursor'])}", headers=_hdr(token)).json()
     assert [m["content"] for m in older["messages"]] == ["m0", "m1", "m2"] and not older["has_more"]
+
+
+
+# ==================== ENGAGEMENT: STREAKS, PLANS, PRAYER LIST, NOTIFICATIONS, ADMIN ====================
+import engagement as engagement_module
+from engagement import notify
+import plans as plans_module
+from datetime import date as _date
+from models import ActivityDay, Notification, PrayerFollow, Devotion as DevotionModel
+
+
+def _me(token):
+    return client.get("/users/me", headers=_hdr(token)).json()
+
+
+def test_streak_counts_any_activity_and_week_strip():
+    tok = _make_user("st@example.com", "streaky")
+    uid = _me(tok)["id"]
+    today = engagement_module.local_today(None)
+    db = TestingSessionLocal()
+    for back in (1, 2):
+        db.add(ActivityDay(user_id=uid, day=today - timedelta(days=back)))
+    db.commit(); db.close()
+    # reading a chapter counts (not only opening the dashboard)
+    r = client.post("/users/me/reading", json={"book_id": "jhn", "chapter": 3, "timezone": "Africa/Kampala"}, headers=_hdr(tok)).json()
+    assert r["streak"] == 3
+    assert client.post("/users/me/activity", json={}, headers=_hdr(tok)).json() == {"streak": 3, "longest_streak": 3}
+    me = _me(tok)
+    assert me["streak_count"] == 3 and me["longest_streak"] == 3
+    assert engagement_module._streak_from_days([today - timedelta(days=1)], today) == 1   # not broken yet today
+    assert engagement_module._streak_from_days([today - timedelta(days=2)], today) == 0
+
+
+def test_dashboard_summary():
+    tok = _make_user("dash@example.com", "dash")
+    db = TestingSessionLocal()
+    db.add(DevotionModel(title="Rooted", date=datetime.now() - timedelta(hours=1), content="Abide in me.", is_published=True, author="Pastor"))
+    db.commit(); db.close()
+    client.post("/users/me/reading", json={"book_id": "ROM", "chapter": 8}, headers=_hdr(tok))
+    client.post("/api/plans/gospels-30/start", json={}, headers=_hdr(tok))
+
+    async def fake_chapter(translation, book, chapter):
+        return [{"verse": v, "text": f"{book} {chapter}:{v} text"} for v in range(1, 200)]
+    with patch.object(bible_module, "get_chapter", fake_chapter):
+        d = client.get("/api/dashboard", headers=_hdr(tok)).json()
+    assert d["user"]["username"] == "dash" and d["user"]["streak"] == 1 and d["user"]["active_today"]
+    assert len(d["week"]) == 7 and d["week"][-1]["active"]
+    assert d["devotion"]["title"] == "Rooted" and d["devotion"]["read"] is False
+    assert d["continue_reading"] == {"translation": "BSB", "book_id": "ROM", "book_name": "Romans", "chapter": 8}
+    assert d["plans"][0]["plan_id"] == "gospels-30" and d["plans"][0]["next_day"]["label"] == "Matthew 1\u20133"
+    assert d["verse_of_the_day"]["text"].endswith("text")
+    assert set(d["prayer"]) == {"my_open", "my_answered", "list_count", "list_due_today"}
+    assert client.get("/api/dashboard").status_code == 401
+
+
+def test_reading_plans_flow_and_leaderboard():
+    assert sum(len(d) for d in plans_module.schedule("bible-in-a-year")) == 1189
+    assert plans_module.day_label([("MAT", 1), ("MAT", 2), ("MRK", 1)]) == "Matthew 1\u20132, Mark 1"
+    anon = client.get("/api/plans").json()["items"]
+    assert {p["id"] for p in anon} >= {"gospels-30", "proverbs-31", "bible-in-a-year"} and all(p["enrollment"] is None for p in anon)
+
+    tok = _make_user("plan@example.com", "planner")
+    h = _hdr(tok)
+    client.patch("/users/me", json={"show_on_leaderboard": True}, headers=h)
+    assert client.post("/api/plans/nope/start", json={}, headers=h).status_code == 404
+    client.post("/api/plans/proverbs-31/start", json={}, headers=h)
+    r = client.post("/api/plans/proverbs-31/days/1", json={"done": True}, headers=h).json()
+    assert r["enrollment"]["days_done"] == 1 and r["enrollment"]["next_day"]["label"] == "Proverbs 2"
+    assert client.post("/api/plans/proverbs-31/days/40", json={"done": True}, headers=h).status_code == 400
+    lb = client.get("/api/leaderboard", headers=h).json()
+    assert lb["me"]["rank"] == 1 and lb["me"]["total_completions"] == 1 and lb["items"][0]["is_me"]
+    client.post("/api/plans/proverbs-31/days/1", json={"done": False}, headers=h)
+    assert client.get("/api/leaderboard", headers=h).json()["me"]["total_completions"] == 0
+
+    for d in range(1, 32):
+        r = client.post(f"/api/plans/proverbs-31/days/{d}", json={"done": True}, headers=h).json()
+    assert r["finished"] is True and r["enrollment"]["percent"] == 100 and r["enrollment"]["completed_at"]
+    notes = client.get("/api/notifications", headers=h).json()
+    assert notes["items"][0]["kind"] == "plan_done"
+    detail = client.get("/api/plans/proverbs-31", headers=h).json()
+    assert len(detail["schedule"]) == 31 and all(day["done"] for day in detail["schedule"])
+    assert client.post("/api/plans/proverbs-31/start", json={"restart": True}, headers=h).json()["enrollment"]["days_done"] == 0
+    assert client.delete("/api/plans/proverbs-31", headers=h).status_code == 200
+    assert client.delete("/api/plans/proverbs-31", headers=h).status_code == 404
+
+
+def test_prayer_wall_list_notifications_and_categories():
+    owner = _make_user("po@example.com", "owner")
+    p1 = _make_user("pp1@example.com", "friend1")
+    p2 = _make_user("pp2@example.com", "friend2")
+    assert client.post("/api/prayer-requests", json={"content": "   "}, headers=_hdr(owner)).status_code == 422
+    assert client.post("/api/prayer-requests", json={"content": "x", "category": "Bogus"}, headers=_hdr(owner)).status_code == 422
+    pr = client.post("/api/prayer-requests", json={"content": "Healing for my mother", "category": "Health"}, headers=_hdr(owner)).json()
+    assert pr["category"] == "Health" and pr["is_mine"]
+
+    for t in (p1, p2):
+        r = client.post(f"/api/prayer-requests/{pr['id']}/pray", headers=_hdr(t)).json()
+    assert r["prayed_count"] == 2
+    again = client.post(f"/api/prayer-requests/{pr['id']}/pray", headers=_hdr(p1)).json()
+    assert again["prayed_count"] == 2   # same person, same day: no inflation
+    notes = client.get("/api/notifications", headers=_hdr(owner)).json()
+    assert notes["unread"] == 1 and "2 people have prayed" in notes["items"][0]["body"]   # grouped, not 3 rows
+
+    listed = client.get("/api/prayer-requests/list", headers=_hdr(p1)).json()["items"]
+    assert [x["id"] for x in listed] == [pr["id"]] and listed[0]["prayed_today"] and listed[0]["in_my_list"]
+    health = client.get("/api/prayer-requests?category=Health", headers=_hdr(p1)).json()["items"]
+    assert len(health) == 1 and client.get("/api/prayer-requests?category=Family").json()["items"] == []
+
+    client.patch(f"/api/prayer-requests/{pr['id']}/answer", json={"answered": True, "note": "She is home!"}, headers=_hdr(owner))
+    for t in (p1, p2):
+        n = client.get("/api/notifications", headers=_hdr(t)).json()["items"][0]
+        assert n["kind"] == "prayer_answered" and n["body"] == "She is home!"
+    assert client.get("/api/notifications", headers=_hdr(owner)).json()["unread"] == 1   # owner not told about own answer
+
+    client.delete(f"/api/prayer-requests/{pr['id']}/list", headers=_hdr(p2))
+    assert client.get("/api/prayer-requests/list", headers=_hdr(p2)).json()["total"] == 0
+    assert client.delete(f"/api/prayer-requests/{pr['id']}", headers=_hdr(owner)).status_code == 200
+    assert client.get("/api/prayer-requests/list", headers=_hdr(p1)).json()["total"] == 0
+
+
+def test_notification_read_prefs_and_reminders():
+    tok = _make_user("nt@example.com", "noti")
+    h = _hdr(tok)
+    uid = _me(tok)["id"]
+    db = TestingSessionLocal()
+    assert notify(db, uid, "approved", "One", "b", "/x") == 1
+    notify(db, uid, "approved", "Two", "b", "/y")
+    db.close()
+    c = client.get("/api/notifications/unread-count", headers=h).json()
+    assert c["unread"] == 2 and c["latest"]["title"] == "Two"
+    first_id = client.get("/api/notifications", headers=h).json()["items"][1]["id"]
+    client.post("/api/notifications/read", json={"ids": [first_id]}, headers=h)
+    assert client.get("/api/notifications/unread-count", headers=h).json()["unread"] == 1
+    client.post("/api/notifications/read", json={}, headers=h)
+    assert client.get("/api/notifications/unread-count", headers=h).json()["unread"] == 0
+    client.delete("/api/notifications", headers=h)
+    assert client.get("/api/notifications", headers=h).json()["total"] == 0
+
+    prefs = client.patch("/api/notifications/preferences", json={"notify_content": False, "daily_reminder_time": "07:00", "timezone": "Africa/Kampala"}, headers=h).json()
+    assert prefs["notify_content"] is False and prefs["daily_reminder_time"] == "07:00" and prefs["timezone"] == "Africa/Kampala"
+    assert client.patch("/api/notifications/preferences", json={"daily_reminder_time": "7am"}, headers=h).status_code == 422
+    db = TestingSessionLocal()
+    assert notify(db, uid, "approved", "muted") == 0      # preference respected
+    db.close()
+
+    # push: hidden without keys; with keys, subscribe + reminder once per day
+    assert client.post("/api/push/subscribe", json={"endpoint": "https://push.example/abc", "keys": {"p256dh": "k", "auth": "a"}}, headers=h).status_code == 503
+    sent = []
+    with patch.object(settings, "VAPID_PUBLIC_KEY", "pub"), patch.object(settings, "VAPID_PRIVATE_KEY", "priv"), \
+         patch.object(engagement_module, "_send_push_now", lambda subs, payload: sent.append((len(subs), payload))), \
+         patch.object(engagement_module.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda self: target(*args)})()):
+        r = client.post("/api/push/subscribe", json={"endpoint": "https://push.example/abc", "keys": {"p256dh": "k", "auth": "a"}}, headers=h).json()
+        assert r["push_devices"] == 1 and r["vapid_public_key"] == "pub"
+        assert client.post("/api/push/subscribe", json={"endpoint": "http://insecure", "keys": {"p256dh": "k", "auth": "a"}}, headers=h).status_code == 422
+        client.post("/api/push/test", headers=h)
+        assert sent[-1][1]["title"].startswith("Notifications are on")
+        # 07:10 in Kampala = 04:10 UTC
+        at = datetime(2026, 12, 18, 4, 10, tzinfo=timezone.utc)
+        assert engagement_module.send_due_reminders(at) == 1
+        assert sent[-1][1]["tag"] == "daily-reminder"
+        assert engagement_module.send_due_reminders(at + timedelta(minutes=5)) == 0          # once a day
+        assert engagement_module.send_due_reminders(datetime(2026, 12, 18, 3, 50, tzinfo=timezone.utc)) == 0  # 06:50 local: not yet
+        client.post("/api/push/unsubscribe", json={"endpoint": "https://push.example/abc"}, headers=h)
+        assert client.get("/api/notifications/preferences", headers=h).json()["push_devices"] == 0
+
+
+def test_chat_reply_and_approval_notify():
+    ta = _make_user("cra@example.com", "alice")
+    tb = _make_user("crb@example.com", "bob")
+    admin = _make_admin("cradm@example.com", "cradm")
+    a, b = _me(ta)["id"], _me(tb)["id"]
+    with client.websocket_connect(f"/ws/chat/{a}?token={ta}") as sa:
+        sa.send_json({"content": "Anyone up for prayer?"})
+        msg = _drain_until(sa, lambda f: f.get("type") == "chat_message")
+    with client.websocket_connect(f"/ws/chat/{b}?token={tb}") as sb:
+        sb.send_json({"content": "Count me in", "reply_to": msg["id"]})
+        _drain_until(sb, lambda f: f.get("type") == "chat_message" and f["content"] == "Count me in")
+    n = client.get("/api/notifications", headers=_hdr(ta)).json()["items"][0]
+    assert n["kind"] == "chat_reply" and n["title"] == "bob replied to you" and n["body"] == "Count me in"
+
+    t = client.post("/api/testimonies", json={"title": "Healed", "story": "Praise God"}, headers=_hdr(tb)).json()
+    client.patch(f"/api/admin/testimonies/{t['id']}/moderate?approved=true", headers=_hdr(admin))
+    assert client.get("/api/notifications", headers=_hdr(tb)).json()["items"][0]["kind"] == "approved"
+
+
+def test_admin_tools():
+    admin = _make_admin("at@example.com", "boss")
+    user = _make_user("au@example.com", "member")
+    assert client.get("/api/admin/overview", headers=_hdr(user)).status_code == 403
+    ov = client.get("/api/admin/overview", headers=_hdr(admin)).json()
+    assert ov["users"]["total"] == 2 and len(ov["activity_14d"]) == 14 and "database" in ov["health"]
+
+    d = client.post("/api/admin/devotions", json={"title": "Old", "date": "2026-01-01", "bible_reference": "Ps 1", "content": "x", "author": "A"}, headers=_hdr(admin)).json()
+    did = d.get("id") or client.get("/api/admin/devotions", headers=_hdr(admin)).json()["items"][0]["id"]
+    assert client.patch(f"/api/admin/devotions/{did}", json={"title": "New", "date": "2026-02-01"}, headers=_hdr(admin)).json()["title"] == "New"
+    assert client.patch(f"/api/admin/devotions/{did}", json={"date": "nope"}, headers=_hdr(admin)).status_code == 400
+    assert client.delete(f"/api/admin/devotions/{did}", headers=_hdr(admin)).status_code == 200
+
+    uid = _me(user)["id"]
+    assert client.patch(f"/api/admin/users/{uid}/role", json={"is_admin": True}, headers=_hdr(admin)).json()["is_admin"] is True
+    admin_id = _me(admin)["id"]
+    assert client.patch(f"/api/admin/users/{admin_id}/role", json={"is_admin": False}, headers=_hdr(admin)).status_code == 400
+    found = client.get("/api/admin/users/search?q=memb", headers=_hdr(admin)).json()
+    assert found["total"] == 1 and found["items"][0]["username"] == "member"
+    assert client.get("/api/admin/chat/messages", headers=_hdr(admin)).json() == {"items": []}
+
+
+def test_review_fixes_devotions_profile_password():
+    tok = _make_user("rf@example.com", "reviewer")
+    _make_user("taken@example.com", "takenname")
+    db = TestingSessionLocal()
+    db.add_all([
+        DevotionModel(title="Past", date=datetime.now() - timedelta(days=2), content="x", is_published=True),
+        DevotionModel(title="Future", date=datetime.now() + timedelta(days=5), content="x", is_published=True),
+    ])
+    db.commit(); db.close()
+    titles = [d["title"] for d in client.get("/api/devotions").json()["items"]]
+    assert "Past" in titles and "Future" not in titles
+
+    h = _hdr(tok)
+    assert client.patch("/users/me", json={"username": "TakenName"}, headers=h).status_code == 400
+    assert client.patch("/users/me", json={"username": "new name"}, headers=h).json()["username"] == "new name"
+    assert client.patch("/users/me", json={"current_password": "password123", "new_password": "short"}, headers=h).status_code == 422
+    assert client.patch("/users/me", json={"current_password": "password123", "new_password": "longenough1"}, headers=h).status_code == 200

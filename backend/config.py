@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     VOICE_SAMPLE_MAX_MB: int = 15
     VOICE_CACHE_DIR: str = "/tmp/voice_cache"  # used when Cloudinary isn't configured
 
+    # Web Push (phone/browser notifications). Generate keys once with
+    # `python make_vapid.py`; empty = push hidden, in-app notifications still work.
+    VAPID_PUBLIC_KEY: str = ""
+    VAPID_PRIVATE_KEY: str = ""
+    VAPID_SUBJECT: str = ""                 # mailto:you@example.com (defaults to MAIL_FROM)
+    DEFAULT_TIMEZONE: str = "Africa/Kampala"  # for streaks/reminders until a user's browser reports theirs
+
     PASSWORD_RESET_TTL_MINUTES: int = 60
 
     CHAT_UPLOAD_DIR: str = "/tmp/chat_uploads"
