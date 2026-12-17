@@ -1046,3 +1046,16 @@ def test_deleting_prayer_linked_to_testimony_keeps_testimony():
     assert client.delete(f"/api/prayer-requests/{prayer['id']}", headers=h).status_code == 200
     mine = client.get("/api/testimonies/mine", headers=h).json()["items"]
     assert mine[0]["id"] == t["id"] and mine[0]["prayer_id"] is None
+
+
+def test_server_errors_keep_cors_headers_and_json():
+    @app.get("/__boom_for_test")
+    def _boom():
+        raise RuntimeError("relation does not exist")
+    origin = settings.cors_origins_list[0]
+    resp = client.get("/__boom_for_test", headers={"Origin": origin})
+    assert resp.status_code == 500
+    assert resp.headers.get("access-control-allow-origin") == origin
+    assert resp.json()["detail"].startswith("Something went wrong")
+    health = client.get("/health").json()
+    assert "database" in health and "state" in health["database"]

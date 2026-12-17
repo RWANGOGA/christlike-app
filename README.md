@@ -64,7 +64,9 @@ cp frontend/.env.example frontend/.env.local
 docker compose up --build
 ```
 
-Database migrations run automatically when the backend starts (`RUN_MIGRATIONS_ON_STARTUP=true`, the default). To run them by hand: `python migrate.py` (or `alembic upgrade head`) inside `backend/`.
+Database migrations run automatically when the backend starts (`RUN_MIGRATIONS_ON_STARTUP=true`, the default). To run them by hand: `python migrate.py` inside `backend/`.
+
+If the database was created outside Alembic (no migration history, or history from another copy of the app), startup **adopts** it instead of failing: it creates the missing tables and columns (existing rows get the column defaults), never drops anything, and records the current version. `GET /health` shows the result under `database.state` (`ok`, `adopted` or `failed` with the reason).
 
 - Frontend: http://localhost:3001
 - API + interactive docs: http://localhost:8002/docs

@@ -83,6 +83,35 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="JOAPP Clone API", lifespan=lifespan)
 
+class CatchUnhandledErrors:
+    """Innermost middleware: turns an unhandled crash into a JSON 500 that
+    still passes through CORSMiddleware. Without it the browser only reports
+    a misleading "blocked by CORS policy" and hides the real error."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            logger.exception("unhandled_error", extra={"error": f"{scope.get('path')}: {exc}"})
+            if started:
+                raise
+            response = JSONResponse(status_code=500, content={"detail": "Something went wrong on the server. Please try again."})
+            await response(scope, receive, send)
+
+app.add_middleware(CatchUnhandledErrors)
 app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(RateLimitMiddleware)
 
@@ -908,7 +937,12 @@ def read_root():
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+    import migrate
+    return {
+        "status": "ok" if migrate.status["state"] != "failed" else "degraded",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "database": migrate.status,  # state: ok | adopted | failed | not run
+    }
 
 # ==================== FACTS FOR FAITH ====================
 @app.get("/api/facts")
@@ -1563,7 +1597,7 @@ def log_daily_activity(current_user: User = Depends(get_current_user), db: Sessi
         return {"streak": current_user.streak_count, "message": "Already logged today"}
         
     if last_active and (today - last_active).days == 1:
-        current_user.streak_count += 1
+        current_user.streak_count = (current_user.streak_count or 0) + 1  # old rows may be NULL
     else:
         current_user.streak_count = 1
         
