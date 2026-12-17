@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     # "development" or "production". Production refuses to start without real secrets.
     ENVIRONMENT: str = "development"
 
+    # Apply pending Alembic migrations when the server starts (safe to repeat).
+    RUN_MIGRATIONS_ON_STARTUP: bool = True
+
     DATABASE_URL: str = "postgresql+psycopg://joapp_user:secure_password@db:5432/joapp_db"
     SECRET_KEY: str = ""  # REQUIRED in production: `python -c "import secrets; print(secrets.token_urlsafe(64))"`
     ALGORITHM: str = "HS256"

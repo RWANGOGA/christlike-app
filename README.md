@@ -37,8 +37,9 @@ A discipleship and spiritual-growth platform: read and listen to the Bible, high
 cp .env.example .env                    # then fill in SECRET_KEY and POSTGRES_PASSWORD
 cp frontend/.env.example frontend/.env.local
 docker compose up --build
-docker compose exec backend alembic upgrade head
 ```
+
+Database migrations run automatically when the backend starts (`RUN_MIGRATIONS_ON_STARTUP=true`, the default). To run them by hand: `python migrate.py` (or `alembic upgrade head`) inside `backend/`.
 
 - Frontend: http://localhost:3001
 - API + interactive docs: http://localhost:8002/docs
@@ -56,8 +57,7 @@ python -c "import secrets; print(secrets.token_urlsafe(64))"
 cd backend
 pip install -r requirements.txt
 export DATABASE_URL=postgresql://user:pass@localhost:5432/joapp_db SECRET_KEY=...   # or put them in backend/.env
-alembic upgrade head
-uvicorn main:app --reload --port 8002
+uvicorn main:app --reload --port 8002   # applies pending migrations on startup
 
 # frontend
 cd frontend
@@ -91,6 +91,7 @@ All secrets live in `.env` (git-ignored). See [`.env.example`](.env.example) and
 | `CORS_ORIGINS`, `FRONTEND_URL` | Allowed frontend origins; base URL used in reset emails. |
 | `ADMIN_BOOTSTRAP_SECRET` | Optional. Empty disables the bootstrap endpoint. |
 | `BIBLE_API_BASE_URL`, `BIBLE_CACHE_TTL_SECONDS`, `BIBLE_CACHE_MAX_CHAPTERS` | Bible proxy and cache. |
+| `RUN_MIGRATIONS_ON_STARTUP` | Apply pending database migrations when the server starts (default `true`). |
 | `PASSWORD_RESET_TTL_MINUTES` | Reset-link lifetime (default 60). |
 | `BREVO_API_KEY`, `MAIL_FROM` | Password-reset emails. |
 | `CLOUDINARY_*` | Media uploads. Without them the UI falls back to pasting links. |
@@ -100,7 +101,7 @@ All secrets live in `.env` (git-ignored). See [`.env.example`](.env.example) and
 ### Deploying (Render or similar)
 
 1. Set `ENVIRONMENT=production`, a fresh `SECRET_KEY`, `DATABASE_URL`, `CORS_ORIGINS` and `FRONTEND_URL`.
-2. Run `alembic upgrade head` on every deploy.
+2. Migrations apply themselves on startup; check the logs for `migrations_up_to_date` (or `migrations_failed` with the reason).
 3. Leave `ADMIN_BOOTSTRAP_SECRET` empty once you have an admin.
 
 ---
@@ -128,6 +129,7 @@ backend/
   chat.py            websocket chat manager + file cleanup
   media.py           Cloudinary uploads
   make_admin.py      grant/revoke admin from the shell
+  migrate.py         apply pending migrations (also runs at startup)
   alembic/           database migrations
   test_app.py        test suite
 frontend/src/

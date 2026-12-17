@@ -9,18 +9,21 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config import settings
-from database import Base
+from database import Base, DATABASE_URL  # already normalised to postgresql+psycopg://
 from models import *
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
 
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# When the app runs migrations at startup (migrate.py) it keeps its own logging;
+# fileConfig would otherwise disable the app's loggers.
+if config.config_file_name is not None and not config.attributes.get("skip_logging_config"):
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# Use the exact URL the app uses. A plain postgresql:// URL (as Render/Neon
+# provide) would make SQLAlchemy look for psycopg2, which isn't installed.
+config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

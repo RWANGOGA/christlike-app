@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("RUN_MIGRATIONS_ON_STARTUP", "false")
 
 from database import Base, get_db
 from main import app

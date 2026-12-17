@@ -61,6 +61,9 @@ def db_session() -> Session:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import asyncio
+    if settings.RUN_MIGRATIONS_ON_STARTUP:
+        from migrate import run_migrations
+        await asyncio.to_thread(run_migrations)
     stop_event = asyncio.Event()
     task = asyncio.create_task(cleanup_expired_files(db_session, stop_event))
     try:
@@ -643,13 +646,13 @@ def create_sermon(series_id: int, data: SermonCreate, admin: User = Depends(requ
     db.refresh(new_sermon)
     return new_sermon
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])  # Render health checks use HEAD
 def read_root():
     return {"message": "CHRIST-LIKE Backend API is running!", "docs": "/docs"}
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "timestamp": datetime.utcnow().isoformat()}
+    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 # ==================== FACTS FOR FAITH ====================
 @app.get("/api/facts")
