@@ -47,8 +47,8 @@ export default function AuthModal({ initialMode, onSuccess, onClose }: AuthModal
     setLoading(true);
 
     try {
-      // FastAPI expects 'email' as a query parameter for this endpoint
-      await api.post(`/auth/forgot-password?email=${encodeURIComponent(email)}`, {});
+      // Email goes in the JSON body, never the URL (URLs end up in server logs)
+      await api.post('/auth/forgot-password', { email });
       
       alert('If an account with that email exists, a reset link has been sent!');
       setMode('login'); // Go back to login after success

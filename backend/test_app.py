@@ -566,3 +566,150 @@ def test_media_upload_degrades_and_validates():
     unauth = client.post("/api/media/upload?kind=audio",
                          files={"file": ("song.mp3", b"ID3", "audio/mpeg")})
     assert unauth.status_code in (401, 403)
+
+
+# ==================== FIXES: BIBLE PROXY / SECURITY ====================
+import bible as bible_module
+from models import VerseHighlight, ContentCompletion
+
+
+def test_bible_chapter_is_cached_and_validated():
+    bible_module.cache.clear()
+    upstream = {"chapter": {"content": [
+        {"type": "heading", "content": ["ignored"]},
+        {"type": "verse", "number": 1, "content": ["In the beginning", {"text": "was the Word"}]},
+    ]}}
+    with patch.object(bible_module, "_fetch_json", AsyncMock(return_value=upstream)) as fetch:
+        first = client.get("/api/bible/chapter/jhn/1")
+        second = client.get("/api/bible/chapter/JHN/1")
+        assert first.status_code == 200 and second.json() == first.json()
+        assert first.json()[0]["text"] == "In the beginning was the Word"
+        assert fetch.await_count == 1  # second read served from cache
+        fetch.assert_awaited_with("/BSB/JHN/1.json")
+
+        kjv = client.get("/api/bible/chapter/JHN/1?translation=kjv")
+        assert kjv.status_code == 200
+        fetch.assert_awaited_with("/eng_kjv/JHN/1.json")
+
+        assert client.get("/api/bible/chapter/JHN/1?translation=NIV").status_code == 400
+        assert client.get("/api/bible/chapter/..%2Fx/1").status_code in (400, 404)
+        assert client.get("/api/bible/chapter/JHN/0").status_code == 400
+        assert client.get("/api/bible/chapter/JHN/999").status_code == 400
+    bible_module.cache.clear()
+
+
+def test_overlapping_highlight_replaces_old_one():
+    h = _hdr(_make_user("ov@example.com", "ov"))
+    a = client.post("/api/bible/highlights", json={"book_id": "PSA", "chapter": 23, "verse_start": 1, "verse_end": 3, "color": "yellow"}, headers=h).json()
+    b = client.post("/api/bible/highlights", json={"book_id": "PSA", "chapter": 23, "verse_start": 3, "verse_end": 4, "color": "green"}, headers=h).json()
+    rows = client.get("/api/bible/highlights?book=PSA&chapter=23", headers=h).json()
+    assert [r["id"] for r in rows] == [b["id"]]
+
+    # resizing an existing highlight also swallows what it now overlaps
+    c = client.post("/api/bible/highlights", json={"book_id": "PSA", "chapter": 23, "verse_start": 6, "color": "blue"}, headers=h).json()
+    resized = client.patch(f"/api/bible/highlights/{b['id']}", json={"verse_end": 6}, headers=h)
+    assert resized.status_code == 200 and resized.json()["verse_end"] == 6
+    rows = client.get("/api/bible/highlights?book=PSA&chapter=23", headers=h).json()
+    assert [r["id"] for r in rows] == [b["id"]]
+    assert c["id"] != a["id"]
+
+    # KJV highlights are kept separately from BSB ones
+    k = client.post("/api/bible/highlights", json={"translation": "kjv", "book_id": "PSA", "chapter": 23, "verse_start": 1, "color": "pink"}, headers=h)
+    assert k.status_code == 200
+    assert len(client.get("/api/bible/highlights?book=PSA&chapter=23&translation=KJV", headers=h).json()) == 1
+    assert len(client.get("/api/bible/highlights?book=PSA&chapter=23", headers=h).json()) == 1
+
+
+def test_registering_any_email_never_grants_admin():
+    for email in ("akjonan256@gmail.com", "admin@example.com"):
+        resp = client.post("/auth/register", json={"email": email, "username": email.split("@")[0], "password": "password123"})
+        assert resp.status_code == 200 and resp.json()["is_admin"] is False
+
+
+def test_bootstrap_disabled_without_secret():
+    uid = client.post("/auth/register", json={"email": "boot@example.com", "username": "boot", "password": "password123"}).json()["id"]
+    with patch.object(main_module, "ADMIN_BOOTSTRAP_SECRET", ""):
+        assert client.post(f"/admin/bootstrap/{uid}?secret=").status_code == 404
+        assert client.post(f"/admin/bootstrap/{uid}?secret=JOAPP-MASTER-KEY-2026").status_code == 404
+    with patch.object(main_module, "ADMIN_BOOTSTRAP_SECRET", "a-long-real-secret"):
+        assert client.post(f"/admin/bootstrap/{uid}?secret=wrong").status_code == 403
+        assert client.post(f"/admin/bootstrap/{uid}?secret=a-long-real-secret").status_code == 200
+
+
+def test_user_responses_never_leak_password_hash():
+    token = _make_user("leak@example.com", "leak")
+    resp = client.patch("/users/me", json={"faith_journey_stage": "Growing"}, headers=_hdr(token))
+    assert resp.status_code == 200
+    assert "hashed_password" not in resp.json() and "reset_token" not in resp.json()
+
+    admin = _make_admin("adm@example.com", "adm")
+    users = client.get("/api/admin/users", headers=_hdr(admin)).json()["users"]
+    assert users and all("hashed_password" not in u and "reset_token" not in u for u in users)
+
+    # paginated admin lists only emit columns, never a nested User
+    client.post("/api/prayer-requests", json={"content": "pray", "is_anonymous": True}, headers=_hdr(token))
+    items = client.get("/api/admin/prayer-requests", headers=_hdr(admin)).json()["items"]
+    assert items and "user" not in items[0]
+    assert "hashed_password" not in str(items)
+
+
+def test_progress_requires_owner_or_admin():
+    a = _make_user("pa@example.com", "pa")
+    b = _make_user("pb@example.com", "pb")
+    me = client.get("/users/me", headers=_hdr(a)).json()["id"]
+    assert client.get(f"/api/users/{me}/progress").status_code == 401
+    assert client.get(f"/api/users/{me}/progress", headers=_hdr(b)).status_code == 403
+    assert client.get(f"/api/users/{me}/progress", headers=_hdr(a)).status_code == 200
+
+
+def test_password_reset_uses_body_and_hashed_single_use_token():
+    client.post("/auth/register", json={"email": "rs@example.com", "username": "rs", "password": "password123"})
+    sent = {}
+
+    async def fake_send(email, token, username):
+        sent["token"] = token
+
+    with patch.object(main_module, "send_password_reset_email", fake_send):
+        assert client.post("/auth/forgot-password", json={"email": "rs@example.com"}).status_code == 200
+        assert client.post("/auth/forgot-password", json={"email": "nobody@example.com"}).status_code == 200
+
+    db = TestingSessionLocal()
+    stored = db.query(User).filter(User.email == "rs@example.com").first().reset_token
+    db.close()
+    assert stored and stored != sent["token"]  # only the hash is stored
+
+    assert client.post("/auth/reset-password", json={"token": sent["token"], "new_password": "short"}).status_code == 422
+    ok = client.post("/auth/reset-password", json={"token": sent["token"], "new_password": "newpassword1"})
+    assert ok.status_code == 200
+    assert client.post("/auth/reset-password", json={"token": sent["token"], "new_password": "another123"}).status_code == 400
+    login = client.post("/auth/login", data={"username": "rs@example.com", "password": "newpassword1"},
+                        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert login.status_code == 200
+
+
+def test_today_devotion_is_never_future_dated():
+    db = TestingSessionLocal()
+    today = datetime.now().replace(hour=6, minute=0, second=0, microsecond=0)
+    db.add_all([
+        Devotion(title="Future", date=today + timedelta(days=3), content="x", is_published=True),
+        Devotion(title="Yesterday", date=today - timedelta(days=1), content="x", is_published=True),
+    ])
+    db.commit()
+    assert client.get("/api/devotions/today").json()["title"] == "Yesterday"
+    db.add(Devotion(title="Today", date=today, content="x", is_published=True))
+    db.commit()
+    db.close()
+    assert client.get("/api/devotions/today").json()["title"] == "Today"
+
+
+def test_leaderboard_total_counts_all_opted_in_users():
+    db = TestingSessionLocal()
+    for i in range(3):
+        u = User(email=f"lb{i}@example.com", username=f"lb{i}", hashed_password="x", show_on_leaderboard=True)
+        db.add(u)
+        db.flush()
+        db.add(ContentCompletion(user_id=u.id, content_type="devotion", content_id=1))
+    db.commit()
+    db.close()
+    data = client.get("/api/leaderboard?page=1&page_size=2").json()
+    assert len(data["items"]) == 2 and data["total"] == 3 and data["pages"] == 2

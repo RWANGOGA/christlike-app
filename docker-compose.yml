@@ -5,15 +5,16 @@ services:
   db:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: joapp_user
-      POSTGRES_PASSWORD: Jesus1
-      POSTGRES_DB: joapp_db
+      # ${...} values are read from .env by docker compose
+      POSTGRES_USER: ${POSTGRES_USER:-joapp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:-joapp_db}
     # REMOVED: ports section to prevent host port conflicts
     volumes:
       - postgres_data:/var/lib/postgresql/data
     # Healthcheck so the backend's condition: service_healthy works
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U joapp_user -d joapp_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -22,14 +23,12 @@ services:
   backend:
     build: ./backend
     env_file:
-      - .env  # 👈 ADDED: This tells Docker to securely read your secret keys from the .env file!
+      - .env  # all secrets live in .env (git-ignored); copy .env.example to start
     ports:
       - "8002:8000"   # host 8002 -> container 8000
     environment:
       # Points to the internal Docker network name 'db'
-      - DATABASE_URL=postgresql://joapp_user:Jesus1@db:5432/joapp_db
-      - SECRET_KEY=your-local-secret-key
-      - ADMIN_EMAILS=akjonan256@gmail.com
+      - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-joapp_user}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-joapp_db}
     depends_on:
       db:
         condition: service_healthy
@@ -42,7 +41,6 @@ services:
     ports:
       - "3001:3000"
     environment:
-      # 👈 FIXED: Updated to match the backend port 8002
       - NEXT_PUBLIC_API_URL=http://localhost:8002
     depends_on:
       - backend

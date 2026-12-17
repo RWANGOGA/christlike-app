@@ -37,38 +37,8 @@ class User(Base):
     favorite_songs = relationship("SongFavorite", back_populates="user")
     intercessions = relationship("PrayerIntercession", back_populates="user")
 
-# ==================== BIBLE MODELS ====================
-class BibleBook(Base):
-    __tablename__ = "bible_books"
-    
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(100), nullable=False)  # e.g., "Genesis", "John"
-    testament = Column(String(10))  # "Old" or "New"
-    chapters_count = Column(Integer)
-    order_index = Column(Integer)  # 1-66
-    
-    chapters = relationship("BibleChapter", back_populates="book")
-
-class BibleChapter(Base):
-    __tablename__ = "bible_chapters"
-    
-    id = Column(Integer, primary_key=True, index=True)
-    book_id = Column(Integer, ForeignKey("bible_books.id"))
-    chapter_number = Column(Integer)
-    
-    book = relationship("BibleBook", back_populates="chapters")
-    verses = relationship("BibleVerse", back_populates="chapter")
-
-class BibleVerse(Base):
-    __tablename__ = "bible_verses"
-    
-    id = Column(Integer, primary_key=True, index=True)
-    chapter_id = Column(Integer, ForeignKey("bible_chapters.id"))
-    verse_number = Column(Integer)
-    text = Column(Text, nullable=False)
-    translation = Column(String(20), default="WEB")  # World English Bible
-    
-    chapter = relationship("BibleChapter", back_populates="verses")
+# Bible text is proxied from bible.helloao.org (see bible.py) and never
+# stored here. Highlights reference verses by translation/book/chapter/verse.
 
 # ==================== CONTENT CATEGORIES ====================
 class Category(Base):

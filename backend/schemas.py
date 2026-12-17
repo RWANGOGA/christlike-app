@@ -1,5 +1,10 @@
-from pydantic import BaseModel, EmailStr, field_serializer, field_validator
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, EmailStr, field_serializer, field_validator
+from sqlalchemy import inspect as sa_inspect
 from typing import Optional, List, Any
+
+# Never serialize these, even if a model object slips into a response.
+SENSITIVE_FIELDS = {"hashed_password", "reset_token", "reset_token_expires"}
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -15,14 +20,46 @@ class Token(BaseModel):
     token_type: str
 
 class UserResponse(BaseModel):
+    """The only shape a User is ever returned in. No password hash, no reset token."""
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     email: EmailStr
     username: str
     faith_journey_stage: Optional[str] = None
     is_admin: bool = False
+    streak_count: Optional[int] = 0
+    show_on_leaderboard: Optional[bool] = False
+    created_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def password_length(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("Password must be at least 8 characters.")
+        return v
+
+def model_to_dict(obj: Any) -> Any:
+    """Column values only: relationships (e.g. prayer.user -> User) are never
+    followed, so a password hash can't leak through a nested object."""
+    if isinstance(obj, dict):
+        return {k: v for k, v in obj.items() if k not in SENSITIVE_FIELDS}
+    try:
+        mapper = sa_inspect(obj).mapper
+    except Exception:  # not a SQLAlchemy model (e.g. a plain dict or Row)
+        return obj
+    return {
+        attr.key: getattr(obj, attr.key)
+        for attr in mapper.column_attrs
+        if attr.key not in SENSITIVE_FIELDS
+    }
 
 class PaginatedResponse(BaseModel):
     items: List[Any]
@@ -33,13 +70,7 @@ class PaginatedResponse(BaseModel):
 
     @field_serializer('items')
     def serialize_items(self, items: List[Any]) -> List[dict]:
-        result = []
-        for item in items:
-            if hasattr(item, '__dict__') and not isinstance(item, dict):
-                result.append({k: v for k, v in item.__dict__.items() if not k.startswith('_')})
-            else:
-                result.append(item)
-        return result
+        return [model_to_dict(item) for item in items]
 
 class PaginationParams(BaseModel):
     page: int = 1
@@ -117,7 +148,7 @@ class ChatMessageIn(BaseModel):
 HIGHLIGHT_COLORS = {"yellow", "green", "blue", "pink", "orange", "purple"}
 
 class VerseHighlightCreate(BaseModel):
-    translation: str = "BSB"
+    translation: str = "BSB"  # BSB | KJV
     book_id: str
     chapter: int
     verse_start: int
@@ -132,17 +163,28 @@ class VerseHighlightCreate(BaseModel):
             raise ValueError(f"color must be one of {sorted(HIGHLIGHT_COLORS)}")
         return v
 
+    @field_validator("translation")
+    @classmethod
+    def translation_allowed(cls, v: str) -> str:
+        v = (v or "BSB").strip().upper()
+        if v not in {"BSB", "KJV"}:
+            raise ValueError("translation must be BSB or KJV")
+        return v
+
     @field_validator("book_id")
     @classmethod
     def normalize_book(cls, v: str) -> str:
         v = v.strip().upper()
-        if not (2 <= len(v) <= 3):
-            raise ValueError("book_id must be a 2-3 letter USFX code")
+        if not (2 <= len(v) <= 4):
+            raise ValueError("book_id must be a USFX code like GEN, JHN or 1CO")
         return v
 
 class VerseHighlightUpdate(BaseModel):
     color: Optional[str] = None
     note: Optional[str] = None
+    # Optional new range: lets the reader extend/shrink an existing highlight.
+    verse_start: Optional[int] = None
+    verse_end: Optional[int] = None
 
     @field_validator("color")
     @classmethod

@@ -1,16 +1,27 @@
+import logging
+import secrets
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
+
+logger = logging.getLogger("christlike.config")
+
+# Placeholder values that must never be used as real secrets.
+_INSECURE_SECRET_KEYS = {"", "change-me-in-production", "your-local-secret-key"}
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # "development" or "production". Production refuses to start without real secrets.
+    ENVIRONMENT: str = "development"
+
     DATABASE_URL: str = "postgresql+psycopg://joapp_user:secure_password@db:5432/joapp_db"
-    SECRET_KEY: str = "change-me-in-production"
+    SECRET_KEY: str = ""  # REQUIRED in production: `python -c "import secrets; print(secrets.token_urlsafe(64))"`
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
-    ADMIN_EMAILS: str = ""
-    ADMIN_BOOTSTRAP_SECRET: str = "JOAPP-MASTER-KEY-2026"
+    # One-time admin bootstrap. Empty = the /admin/bootstrap endpoint is disabled.
+    # Prefer `python make_admin.py you@example.com` on the server instead.
+    ADMIN_BOOTSTRAP_SECRET: str = ""
 
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:3001,https://christlike-app-1.onrender.com"
 
@@ -39,6 +50,13 @@ class Settings(BaseSettings):
     MEDIA_MAX_AUDIO_MB: int = 40
     MEDIA_MAX_IMAGE_MB: int = 8
 
+    # Bible text proxy (bible.helloao.org) + in-memory chapter cache
+    BIBLE_API_BASE_URL: str = "https://bible.helloao.org/api"
+    BIBLE_CACHE_MAX_CHAPTERS: int = 2000
+    BIBLE_CACHE_TTL_SECONDS: int = 7 * 24 * 3600
+
+    PASSWORD_RESET_TTL_MINUTES: int = 60
+
     CHAT_UPLOAD_DIR: str = "/tmp/chat_uploads"
     CHAT_MAX_FILE_SIZE: int = 50 * 1024 * 1024  # 50MB
     CHAT_TTL_SECONDS: int = 30 * 24 * 3600  # keep uploaded files 30 days
@@ -51,12 +69,21 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
     @property
-    def admin_emails_set(self) -> set:
-        raw = self.ADMIN_EMAILS.strip()
-        if not raw:
-            return {"akjonan256@gmail.com"}
-        return {e.strip().lower() for e in raw.split(",") if e.strip()}
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
 
-settings = Settings()
 
-ADMIN_EMAILS = settings.admin_emails_set
+def _check_secrets(s: Settings) -> Settings:
+    if s.SECRET_KEY in _INSECURE_SECRET_KEYS:
+        if s.is_production:
+            raise RuntimeError(
+                "SECRET_KEY is missing or a placeholder. Set a long random SECRET_KEY "
+                "in the environment before starting in production."
+            )
+        # Dev only: random per-process key, so logins reset on every restart.
+        s.SECRET_KEY = secrets.token_urlsafe(64)
+        logger.warning("SECRET_KEY not set: using a random development key (tokens reset on restart).")
+    return s
+
+
+settings = _check_secrets(Settings())

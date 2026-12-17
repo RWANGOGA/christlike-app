@@ -159,7 +159,7 @@ export default function HighlightsPage() {
                       </div>
                       <div className="flex items-center gap-1 flex-shrink-0">
                         <Link
-                          href={`/bible?book=${h.book_id}&chapter=${h.chapter}&verse=${h.verse_start}`}
+                          href={`/bible?book=${h.book_id}&chapter=${h.chapter}&verse=${h.verse_start}&translation=${h.translation}`}
                           className={btn('primary', 'px-3 py-1.5 text-xs')}
                         >
                           Go to verse

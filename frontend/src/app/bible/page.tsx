@@ -7,7 +7,21 @@ import {
 } from 'lucide-react';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8002';
-const TRANSLATION = 'BSB';
+
+// BSB = modern English (default). KJV = matches the narrator recordings.
+type Translation = 'BSB' | 'KJV';
+const TRANSLATIONS: { id: Translation; label: string }[] = [
+  { id: 'BSB', label: 'BSB' },
+  { id: 'KJV', label: 'KJV' },
+];
+const TRANSLATION_KEY = 'bible:translation';
+const readSavedTranslation = (): Translation => {
+  try {
+    return localStorage.getItem(TRANSLATION_KEY) === 'KJV' ? 'KJV' : 'BSB';
+  } catch {
+    return 'BSB';
+  }
+};
 
 interface Book {
   bookid: string;
@@ -39,11 +53,18 @@ const MARKER: Record<string, string> = {
   purple: 'rgba(221, 214, 254, 0.85)',
 };
 
-// Public-domain KJV chapter recordings (Speaking Bible). Book ids match the
-// USFX ids helloao uses (GEN, JHN, 1CO...). Falls back to TTS on a 404.
+// Public-domain KJV chapter recordings. The host is configurable
+// (NEXT_PUBLIC_BIBLE_AUDIO_BASE_URL) so a moved or blocked host is a config
+// change, not a code change. Files: {base}/{BOOK}/{BOOK}_{NNN}.MP3, using the
+// same USFX book ids as helloao (GEN, JHN, 1CO...). Falls back to TTS on error.
+const NARRATOR_BASE_URL = (
+  process.env.NEXT_PUBLIC_BIBLE_AUDIO_BASE_URL ||
+  'https://static.speakingbible.com/audio/b567d32458d0dbad0cd16493f0145c54/kjv'
+).replace(/\/+$/, '');
+
 function narratorUrl(bookId: string, chapter: number): string {
   const b = bookId.toUpperCase();
-  return `https://static.speakingbible.com/audio/b567d32458d0dbad0cd16493f0145c54/kjv/${b}/${b}_${String(chapter).padStart(3, '0')}.MP3`;
+  return `${NARRATOR_BASE_URL}/${b}/${b}_${String(chapter).padStart(3, '0')}.MP3`;
 }
 
 function cleanVerseText(raw: string): string {
@@ -64,6 +85,7 @@ export default function BibleReader() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showBookPicker, setShowBookPicker] = useState(false);
+  const [translation, setTranslation] = useState<Translation>('BSB');
 
   // ---- highlighting ----
   const [highlights, setHighlights] = useState<Highlight[]>([]);
@@ -74,7 +96,8 @@ export default function BibleReader() {
   const [noteText, setNoteText] = useState('');
 
   // ---- audio (shared) ----
-  const [mode, setMode] = useState<'narrator' | 'tts'>('narrator');
+  // The narrator reads KJV, so it is only offered while KJV text is shown.
+  const [mode, setMode] = useState<'narrator' | 'tts'>('tts');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentVerseIndex, setCurrentVerseIndex] = useState(0);
   const [speechRate, setSpeechRate] = useState(1);
@@ -96,6 +119,8 @@ export default function BibleReader() {
   const voiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const rateRef = useRef(1);
   const jumpVerseRef = useRef<number | null>(null); // verse to scroll to after a /highlights jump link
+  // Latest stepChapter for audio callbacks (onend/onEnded) created on older renders.
+  const stepChapterRef = useRef<(delta: number) => boolean>(() => false);
   useEffect(() => { versesRef.current = verses; }, [verses]);
   useEffect(() => { voiceRef.current = selectedVoice; }, [selectedVoice]);
   useEffect(() => { rateRef.current = speechRate; }, [speechRate]);
@@ -127,6 +152,10 @@ export default function BibleReader() {
   // 0. Deep links from other pages: /bible?book=JHN&chapter=3&verse=16
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const linked = params.get('translation')?.toUpperCase();
+    const initial: Translation = linked === 'KJV' || linked === 'BSB' ? linked : readSavedTranslation();
+    setTranslation(initial);
+    setMode(initial === 'KJV' ? 'narrator' : 'tts');
     const b = params.get('book');
     const c = params.get('chapter');
     if (!b || !c) return;
@@ -141,7 +170,7 @@ export default function BibleReader() {
   useEffect(() => {
     const fetchBooks = async () => {
       try {
-        const res = await fetch(`${API_URL}/api/bible/books`);
+        const res = await fetch(`${API_URL}/api/bible/books?translation=${translation}`);
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) setBooks(data);
       } catch (err) {
@@ -149,7 +178,7 @@ export default function BibleReader() {
       }
     };
     fetchBooks();
-  }, []);
+  }, [translation]);
 
   // 2. Fetch verses whenever book + chapter are both chosen
   useEffect(() => {
@@ -167,7 +196,7 @@ export default function BibleReader() {
       resumeAfterLoad.current = false;
       stopAllAudio();
       try {
-        const res = await fetch(`${API_URL}/api/bible/chapter/${selectedBookId}/${chapter}`);
+        const res = await fetch(`${API_URL}/api/bible/chapter/${selectedBookId}/${chapter}?translation=${translation}`);
         if (!res.ok) throw new Error('Chapter not found');
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -194,10 +223,10 @@ export default function BibleReader() {
     };
     fetchChapter();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBookId, chapter]);
+  }, [selectedBookId, chapter, translation]);
 
   // 3. Load this chapter's highlights (cache-first for instant paint)
-  const hlCacheKey = `hl:${TRANSLATION}:${selectedBookId}:${chapter}`;
+  const hlCacheKey = `hl:${translation}:${selectedBookId}:${chapter}`;
   useEffect(() => {
     if (!selectedBookId || chapter === null || !getToken()) {
       setHighlights([]);
@@ -207,7 +236,7 @@ export default function BibleReader() {
       const cached = localStorage.getItem(hlCacheKey);
       if (cached) setHighlights(JSON.parse(cached));
     } catch {}
-    fetch(`${API_URL}/api/bible/highlights?book=${selectedBookId}&chapter=${chapter}`, {
+    fetch(`${API_URL}/api/bible/highlights?book=${selectedBookId}&chapter=${chapter}&translation=${translation}`, {
       headers: { Authorization: `Bearer ${getToken()}` },
     })
       .then((r) => (r.ok ? r.json() : []))
@@ -217,7 +246,7 @@ export default function BibleReader() {
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBookId, chapter]);
+  }, [selectedBookId, chapter, translation]);
 
   const selectedBook = books.find((b) => b.bookid === selectedBookId);
 
@@ -250,6 +279,26 @@ export default function BibleReader() {
     return true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedBookId, chapter, books]);
+  useEffect(() => { stepChapterRef.current = stepChapter; }, [stepChapter]);
+
+  // ---------- translation / audio mode ----------
+  const changeTranslation = (t: Translation) => {
+    if (t === translation) return;
+    stopAllAudio();
+    setTranslation(t);
+    // narrator audio is KJV-only: keep what you hear matching what you read
+    if (t !== 'KJV') setMode('tts');
+    try { localStorage.setItem(TRANSLATION_KEY, t); } catch {}
+  };
+
+  const chooseMode = (m: 'narrator' | 'tts') => {
+    stopAllAudio();
+    setMode(m);
+    if (m === 'narrator' && translation !== 'KJV') {
+      changeTranslation('KJV');
+      showToast('The narrator reads the KJV, so the text switched to KJV to match.');
+    }
+  };
 
   // ---------- playback ----------
   const stopAllAudio = () => {
@@ -274,11 +323,11 @@ export default function BibleReader() {
     utteranceRef.current.onend = () => {
       if (i < list.length - 1) {
         setCurrentVerseIndex(i + 1);
-      } else if (sleepMin === null) {
-        // chapter finished while listening: keep going in the next chapter
-        if (stepChapter(1)) resumeAfterLoad.current = true;
       } else {
+        // Chapter finished: keep going in the next chapter, exactly like the
+        // narrator does. The sleep timer stops playback on its own schedule.
         setIsPlaying(false);
+        if (stepChapterRef.current(1)) resumeAfterLoad.current = true;
       }
     };
     synth.current.speak(utteranceRef.current);
@@ -362,17 +411,17 @@ export default function BibleReader() {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !selectedBook || chapter === null) return;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: `${selectedBook.name} ${chapter}`,
-      artist: `CHRIST-LIKE Bible (${mode === 'narrator' ? 'KJV audio' : 'Text-to-Speech'})`,
+      artist: `CHRIST-LIKE Bible (${translation}, ${mode === 'narrator' ? 'narrator' : 'Text-to-Speech'})`,
     });
     navigator.mediaSession.setActionHandler('play', () => startPlayback());
     navigator.mediaSession.setActionHandler('pause', () => handlePlayPause());
-    navigator.mediaSession.setActionHandler('previoustrack', () => stepChapter(-1));
+    navigator.mediaSession.setActionHandler('previoustrack', () => stepChapterRef.current(-1));
     navigator.mediaSession.setActionHandler('nexttrack', () => {
       resumeAfterLoad.current = isPlaying;
-      stepChapter(1);
+      stepChapterRef.current(1);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBookId, chapter, mode, isPlaying]);
+  }, [selectedBookId, chapter, mode, isPlaying, translation]);
 
   // ---------- highlight selection ----------
   const highlightForVerse = (num: number): Highlight | undefined =>
@@ -413,7 +462,7 @@ export default function BibleReader() {
 
   const refreshHighlights = async () => {
     if (!selectedBookId || chapter === null) return;
-    const res = await fetch(`${API_URL}/api/bible/highlights?book=${selectedBookId}&chapter=${chapter}`, {
+    const res = await fetch(`${API_URL}/api/bible/highlights?book=${selectedBookId}&chapter=${chapter}&translation=${translation}`, {
       headers: { Authorization: `Bearer ${getToken()}` },
     });
     if (res.ok) {
@@ -432,7 +481,9 @@ export default function BibleReader() {
     try {
       if (editTargetId) {
         const res = await fetch(`${API_URL}/api/bible/highlights/${editTargetId}`, {
-          method: 'PATCH', headers, body: JSON.stringify({ color }),
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ color, verse_start: selStart, verse_end: selEnd }),
         });
         if (!res.ok) throw new Error((await res.json()).detail);
       } else {
@@ -440,7 +491,7 @@ export default function BibleReader() {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            translation: TRANSLATION,
+            translation,
             book_id: selectedBookId,
             chapter,
             verse_start: selStart,
@@ -522,6 +573,20 @@ export default function BibleReader() {
             {selectedBook ? selectedBook.name : 'Choose a book'}
             <ChevronDown className={`w-4 h-4 text-ink/40 transition-transform ${showBookPicker ? 'rotate-180' : ''}`} />
           </button>
+          <div className="absolute top-3 right-4 inline-flex rounded-full bg-ink/5 p-1" role="group" aria-label="Translation">
+            {TRANSLATIONS.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => changeTranslation(t.id)}
+                aria-pressed={translation === t.id}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+                  translation === t.id ? 'bg-ink text-cream' : 'text-ink/60 hover:text-ink'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
 
           {showBookPicker && (
             <div className="mt-4 pt-4 border-t border-ink/10 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 max-h-72 overflow-y-auto">
@@ -592,7 +657,7 @@ export default function BibleReader() {
             <div className="flex items-center gap-2 mb-4">
               <div className="inline-flex rounded-full bg-ink/5 p-1">
                 <button
-                  onClick={() => { stopAllAudio(); setMode('narrator'); }}
+                  onClick={() => chooseMode('narrator')}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
                     mode === 'narrator' ? 'bg-ink text-cream' : 'text-ink/60'
                   }`}
@@ -600,12 +665,12 @@ export default function BibleReader() {
                   <Headphones className="w-3.5 h-3.5" /> Narrator (KJV)
                 </button>
                 <button
-                  onClick={() => { stopAllAudio(); setMode('tts'); }}
+                  onClick={() => chooseMode('tts')}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition ${
                     mode === 'tts' ? 'bg-ink text-cream' : 'text-ink/60'
                   }`}
                 >
-                  <Volume2 className="w-3.5 h-3.5" /> Speech (BSB)
+                  <Volume2 className="w-3.5 h-3.5" /> Speech ({translation})
                 </button>
               </div>
               {sleepMin !== null && (
@@ -761,6 +826,7 @@ export default function BibleReader() {
             <div>
               <h2 className="font-display text-lg md:text-xl text-ink mb-6 border-b border-ink/10 pb-4">
                 {selectedBook?.name} {chapter}
+                <span className="ml-2 text-xs font-sans font-medium text-ink/40 align-middle">{translation}</span>
                 {selStart !== null && (
                   <span className="ml-3 text-xs font-sans font-medium text-gold align-middle">
                     highlighting — tap another verse to extend
@@ -869,7 +935,7 @@ export default function BibleReader() {
           onPause={() => setIsPlaying(false)}
           onEnded={() => {
             setIsPlaying(false);
-            if (stepChapter(1)) resumeAfterLoad.current = true;
+            if (stepChapterRef.current(1)) resumeAfterLoad.current = true;
           }}
           onError={() => {
             // removeAttribute('src') also fires error — ignore that case

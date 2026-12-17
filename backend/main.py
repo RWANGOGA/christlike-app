@@ -11,7 +11,7 @@ from starlette.status import HTTP_404_NOT_FOUND
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import os
-import httpx
+import hashlib
 import secrets
 import logging
 import uuid
@@ -19,7 +19,6 @@ from typing import List, Optional, Dict
 from sqlalchemy.orm import joinedload, selectinload, object_session
 from database import engine, get_db, Base, SessionLocal
 from models import (
-    BibleBook, BibleChapter, BibleVerse, 
     Category, Lesson, SermonSeries, Sermon,
     Devotion, FactForFaith, PrayerRequest,
     User, UserProgress, ContentCompletion,
@@ -28,6 +27,7 @@ from models import (
 )
 from schemas import (
     UserCreate, UserLogin, Token, UserResponse,
+    ForgotPasswordRequest, ResetPasswordRequest,
     DevotionCreate, SermonSeriesCreate, SermonCreate,
     FactCreate, PrayerRequestCreate, UserUpdate,
     PaginatedResponse, PaginationParams, ProgressUpdate,
@@ -41,10 +41,12 @@ from auth import (
     create_access_token,
     get_current_user,
 )
+from jose import JWTError, jwt
 from email_utils import send_password_reset_email
 from config import settings
 from logging_middleware import RequestLoggingMiddleware
 from rate_limit import RateLimitMiddleware, rate_limiter, parse_rate
+import bible
 from chat import manager, UPLOAD_DIR, ALLOWED_EXTENSIONS, active_connections, cleanup_expired_files, is_expired
 
 logger = logging.getLogger("christlike.api")
@@ -70,6 +72,7 @@ async def lifespan(app: FastAPI):
             await task
         except asyncio.CancelledError:
             pass
+        await bible.close_client()
 
 app = FastAPI(title="JOAPP Clone API", lifespan=lifespan)
 
@@ -102,7 +105,9 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
         email=user_in.email,
         username=user_in.username,
         hashed_password=get_password_hash(user_in.password),
-        is_admin=user_in.email.lower() in settings.admin_emails_set,
+        # Never grant admin from the email address: emails aren't verified, so
+        # anyone could register an "admin" address first. Use make_admin.py.
+        is_admin=False,
     )
     db.add(new_user)
     db.commit()
@@ -203,65 +208,26 @@ def read_current_user_progress(
     )
 
 # ==================== BIBLE API ENDPOINTS ====================
-BIBLE_TRANSLATION = "BSB"  # Berean Standard Bible - public domain, modern English
+# Text is proxied (and cached in memory) from bible.helloao.org; see bible.py.
+BIBLE_TRANSLATION = bible.DEFAULT_TRANSLATION
+
+@app.get("/api/bible/translations")
+def get_bible_translations():
+    return [{"id": "BSB", "name": "Berean Standard Bible"}, {"id": "KJV", "name": "King James Version"}]
 
 @app.get("/api/bible/books")
-async def get_bible_books():
-    """Fetch the full list of Bible books (with chapter counts) from bible.helloao.org"""
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(f"https://bible.helloao.org/api/{BIBLE_TRANSLATION}/books.json")
-            response.raise_for_status()
-            data = response.json()
-            books = [
-                {
-                    "bookid": b["id"],
-                    "name": b.get("commonName") or b.get("name"),
-                    "chapters": b["numberOfChapters"],
-                }
-                for b in data.get("books", [])
-            ]
-            return books
-    except httpx.HTTPError as e:
-        print(f"Bible API (books) fetch failed: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=502, detail="Failed to reach Bible API")
+async def get_bible_books(translation: str = BIBLE_TRANSLATION):
+    """List of Bible books with chapter counts."""
+    return await bible.get_books(bible.normalize_translation(translation))
 
 @app.get("/api/bible/chapter/{book_id}/{chapter}")
-async def get_bible_chapter(book_id: str, chapter: int):
-    """Fetch all verses for a specific book + chapter from bible.helloao.org."""
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(
-                f"https://bible.helloao.org/api/{BIBLE_TRANSLATION}/{book_id}/{chapter}.json"
-            )
-            response.raise_for_status()
-            data = response.json()
-            content = data.get("chapter", {}).get("content", [])
-
-            verses = []
-            for item in content:
-                if item.get("type") != "verse":
-                    continue
-
-                text_parts = []
-                for part in item.get("content", []):
-                    if isinstance(part, str):
-                        text_parts.append(part)
-                    elif isinstance(part, dict) and "text" in part:
-                        text_parts.append(part["text"])
-
-                verses.append({
-                    "pk": f"{book_id}-{chapter}-{item['number']}",
-                    "verse": item["number"],
-                    "text": " ".join(text_parts).strip(),
-                })
-
-            if not verses:
-                raise HTTPException(status_code=404, detail="Chapter not found")
-            return verses
-    except httpx.HTTPError as e:
-        print(f"Bible API (chapter) fetch failed: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=502, detail="Failed to reach Bible API")
+async def get_bible_chapter(book_id: str, chapter: int, translation: str = BIBLE_TRANSLATION):
+    """All verses for one chapter. translation: BSB (default) or KJV."""
+    return await bible.get_chapter(
+        bible.normalize_translation(translation),
+        bible.normalize_book(book_id),
+        bible.validate_chapter(chapter),
+    )
 
 # ==================== BIBLE HIGHLIGHTS ====================
 # Verse text lives at bible.helloao.org, never in our DB, so highlights are
@@ -277,7 +243,7 @@ def get_chapter_highlights(
         db.query(VerseHighlight)
         .filter(
             VerseHighlight.user_id == current_user.id,
-            VerseHighlight.translation == translation,
+            VerseHighlight.translation == bible.normalize_translation(translation),
             VerseHighlight.book_id == book.upper(),
             VerseHighlight.chapter == chapter,
         )
@@ -292,16 +258,44 @@ def get_chapter_highlights(
         for h in rows
     ]
 
+def _remove_overlapping_highlights(
+    db: Session, user_id: int, translation: str, book_id: str, chapter: int,
+    verse_start: int, verse_end: int, keep_id: Optional[int] = None,
+) -> None:
+    """A verse carries at most one highlight per user: a new or resized
+    highlight replaces any it overlaps (newest colour wins)."""
+    query = db.query(VerseHighlight).filter(
+        VerseHighlight.user_id == user_id,
+        VerseHighlight.translation == translation,
+        VerseHighlight.book_id == book_id,
+        VerseHighlight.chapter == chapter,
+        VerseHighlight.verse_start <= verse_end,
+        VerseHighlight.verse_end >= verse_start,
+    )
+    if keep_id is not None:
+        query = query.filter(VerseHighlight.id != keep_id)
+    for row in query.all():
+        db.delete(row)
+
+def _validate_range(verse_start: int, verse_end: int) -> None:
+    if verse_start < 1 or verse_end < verse_start:
+        raise HTTPException(status_code=400, detail="Invalid verse range.")
+    if verse_end - verse_start > 200:
+        raise HTTPException(status_code=400, detail="Highlight range too large (max 200 verses).")
+
 @app.post("/api/bible/highlights")
 def create_highlight(
     data: VerseHighlightCreate,
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     verse_end = data.verse_end if data.verse_end is not None else data.verse_start
-    if data.chapter < 1 or data.verse_start < 1 or verse_end < data.verse_start:
+    if data.chapter < 1:
         raise HTTPException(status_code=400, detail="Invalid verse range.")
-    if verse_end - data.verse_start > 200:
-        raise HTTPException(status_code=400, detail="Highlight range too large (max 200 verses).")
+    _validate_range(data.verse_start, verse_end)
+    _remove_overlapping_highlights(
+        db, current_user.id, data.translation, data.book_id, data.chapter,
+        data.verse_start, verse_end,
+    )
 
     highlight = VerseHighlight(
         user_id=current_user.id,
@@ -331,6 +325,15 @@ def update_highlight(
     ).first()
     if not highlight:
         raise HTTPException(status_code=404, detail="Highlight not found")
+    if data.verse_start is not None or data.verse_end is not None:
+        new_start = data.verse_start if data.verse_start is not None else highlight.verse_start
+        new_end = data.verse_end if data.verse_end is not None else highlight.verse_end
+        _validate_range(new_start, new_end)
+        _remove_overlapping_highlights(
+            db, current_user.id, highlight.translation, highlight.book_id, highlight.chapter,
+            new_start, new_end, keep_id=highlight.id,
+        )
+        highlight.verse_start, highlight.verse_end = new_start, new_end
     if data.color is not None:
         highlight.color = data.color
     if data.note is not None:
@@ -448,11 +451,16 @@ def get_devotions(db: Session = Depends(get_db), params: PaginationParams = Depe
 @app.get("/api/devotions/today")
 def get_today_devotion(db: Session = Depends(get_db)):
     """Get today's devotion"""
-    today = datetime.now().date()
-    devotion = db.query(Devotion).filter(
-        Devotion.is_published == True,
-        Devotion.date >= today
-    ).first()
+    """Today's published devotion; if none is dated today, the most recent
+    earlier one. Never a future-dated devotion."""
+    today_start = datetime.combine(datetime.now().date(), datetime.min.time())
+    tomorrow_start = today_start + timedelta(days=1)
+    devotion = (
+        db.query(Devotion)
+        .filter(Devotion.is_published == True, Devotion.date < tomorrow_start)
+        .order_by(Devotion.date.desc())
+        .first()
+    )
     return devotion
 
 @app.get("/api/facts-for-faith")
@@ -471,8 +479,10 @@ def get_facts_for_faith(db: Session = Depends(get_db), params: PaginationParams 
 
 # ==================== USER PROGRESS ENDPOINTS ====================
 @app.get("/api/users/{user_id}/progress")
-def get_user_progress(user_id: int, db: Session = Depends(get_db)):
-    """Get user's progress across all lessons"""
+def get_user_progress(user_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Get a user's progress across all lessons (yourself, or any user if admin)."""
+    if user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not authorized")
     progress = db.query(UserProgress).filter(UserProgress.user_id == user_id).all()
     return progress
 
@@ -519,12 +529,15 @@ def require_admin(current_user: User = Depends(get_current_user)):
 
 @app.post("/admin/bootstrap/{user_id}")
 def bootstrap_admin(user_id: int, secret: str, db: Session = Depends(get_db)):
+    # Disabled unless ADMIN_BOOTSTRAP_SECRET is set in the environment.
+    if not ADMIN_BOOTSTRAP_SECRET:
+        raise HTTPException(status_code=404, detail="Not found")
     if db.query(User).filter(User.is_admin == True).count() > 0:
         raise HTTPException(
             status_code=403,
             detail="An admin already exists. Ask an existing admin to promote you instead.",
         )
-    if secret != ADMIN_BOOTSTRAP_SECRET:
+    if not secrets.compare_digest(secret.encode(), ADMIN_BOOTSTRAP_SECRET.encode()):
         raise HTTPException(status_code=403, detail="Invalid bootstrap secret.")
 
     user = db.query(User).filter(User.id == user_id).first()
@@ -1230,7 +1243,7 @@ def get_platform_stats(db: Session = Depends(get_db)):
     }
 
 # ==================== USER SETTINGS & STREAKS ====================
-@app.patch("/users/me")
+@app.patch("/users/me", response_model=UserResponse)
 def update_user_profile(
     data: UserUpdate, 
     current_user: User = Depends(get_current_user), 
@@ -1279,7 +1292,8 @@ def admin_list_users(admin: User = Depends(require_admin), db: Session = Depends
     query = db.query(User)
     total = query.count()
     users = query.order_by(User.created_at.desc()).offset((params.page - 1) * params.page_size).limit(params.page_size).all()
-    return {"total_count": total, "users": users, "page": params.page, "page_size": params.page_size}
+    safe_users = [UserResponse.model_validate(u).model_dump(mode="json") for u in users]
+    return {"total_count": total, "users": safe_users, "page": params.page, "page_size": params.page_size}
 
 @app.post("/api/admin/impersonate/{user_id}")
 def impersonate_user(user_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
@@ -1327,6 +1341,12 @@ def get_my_completed_devotions(current_user: User = Depends(get_current_user), d
 # ==================== LEADERBOARD (OPT-IN) ====================
 @app.get("/api/leaderboard")
 def get_leaderboard(db: Session = Depends(get_db), params: PaginationParams = Depends()):
+    total = (
+        db.query(sql_func.count(sql_func.distinct(User.id)))
+        .join(ContentCompletion, ContentCompletion.user_id == User.id)
+        .filter(User.show_on_leaderboard == True)
+        .scalar()
+    ) or 0
     results = (
         db.query(
             User.username,
@@ -1351,66 +1371,58 @@ def get_leaderboard(db: Session = Depends(get_db), params: PaginationParams = De
     ]
     return PaginatedResponse(
         items=items,
-        total=len(items),
+        total=total,
         page=params.page,
         page_size=params.page_size,
-        pages=1,
+        pages=(total + params.page_size - 1) // params.page_size,
     )
 
 # ==================== PASSWORD RESET ENDPOINTS ====================
 
+def _hash_reset_token(token: str) -> str:
+    """Only a hash of the reset token is stored, so a DB leak can't be used
+    to reset anyone's password."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
 @app.post("/auth/forgot-password")
-async def forgot_password(email: str, db: Session = Depends(get_db)):
-    """Generate a reset token and email it to the user"""
-    user = db.query(User).filter(User.email == email).first()
-    
-    # Security best practice: Always return the same message, even if the email doesn't exist
+async def forgot_password(data: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """Generate a reset token and email it to the user (email sent in the JSON body)."""
+    generic = {"message": "If an account with that email exists, a reset link has been sent."}
+    user = db.query(User).filter(User.email == data.email).first()
+    # Always the same answer, so the endpoint can't be used to find accounts.
     if not user:
-        return {"message": "If an account with that email exists, a reset link has been sent."}
-    
-    # Generate a secure random token and set it to expire in 1 hour
+        return generic
+
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
-    
-    user.reset_token = token
-    user.reset_token_expires = expires_at
+    user.reset_token = _hash_reset_token(token)
+    user.reset_token_expires = datetime.now(timezone.utc) + timedelta(minutes=settings.PASSWORD_RESET_TTL_MINUTES)
     db.commit()
-    
-    # Send the email
+
     try:
         await send_password_reset_email(user.email, token, user.username)
     except Exception as e:
-        print(f"Failed to send email: {e}")
-        
-    return {"message": "If an account with that email exists, a reset link has been sent."}
+        logger.error("reset_email_failed", extra={"error": str(e)})
+    return generic
 
 
 @app.post("/auth/reset-password")
-async def reset_password(
-    token: str, 
-    new_password: str, 
-    db: Session = Depends(get_db)
-):
-    """Validate token and update the user's password"""
-    # Find user with this token that hasn't expired yet
+async def reset_password(data: ResetPasswordRequest, db: Session = Depends(get_db)):
+    """Validate the token and set the new password. Token and password come
+    in the JSON body, never the URL, so they don't end up in server logs."""
     user = db.query(User).filter(
-        User.reset_token == token,
-        User.reset_token_expires > datetime.now(timezone.utc)
+        User.reset_token == _hash_reset_token(data.token),
+        User.reset_token_expires > datetime.now(timezone.utc),
     ).first()
-    
     if not user:
         raise HTTPException(status_code=400, detail="Invalid or expired reset token.")
-    
-    # Update password and clear the token so it can't be used again
-    user.hashed_password = get_password_hash(new_password)
-    user.reset_token = None
+
+    user.hashed_password = get_password_hash(data.new_password)
+    user.reset_token = None  # single use
     user.reset_token_expires = None
     db.commit()
-    
     return {"message": "Password successfully reset. You can now log in."}
 
 # ==================== COMMUNITY CHAT ====================
-from jose import JWTError, jwt
 from chat import CHAT_CONTENT_TYPES, utcnow_naive
 
 def _serialize_chat_message(msg: ChatMessageModel, check_availability: bool = False, sender_name: Optional[str] = None) -> dict:
